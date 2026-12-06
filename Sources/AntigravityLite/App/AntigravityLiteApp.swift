@@ -5,6 +5,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -25,10 +26,12 @@ struct AntigravityLiteApp: App {
     var body: some Scene {
         Window("Antigravity Lite", id: "main") {
             MainView(viewModel: viewModel)
-                .frame(minWidth: 980, minHeight: 660)
+                .frame(minWidth: 1020, minHeight: 680)
+                .preferredColorScheme(.dark)
+                .background(WindowPerformanceConfigurator())
         }
-        .windowStyle(.titleBar)
-        .defaultSize(width: 1140, height: 760)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1180, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("添加账号 (OAuth)...") {
@@ -45,6 +48,7 @@ struct AntigravityLiteApp: App {
 
         MenuBarExtra {
             MenuBarView(viewModel: viewModel)
+                .preferredColorScheme(.dark)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "paperplane.circle.fill")

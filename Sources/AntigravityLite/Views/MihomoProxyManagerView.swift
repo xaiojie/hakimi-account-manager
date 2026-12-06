@@ -22,16 +22,42 @@ struct MihomoProxyManagerView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                pageHeader
                 kernelCard
                 globalDefaultBanner
                 searchAndActionRow
                 sourcesListSection
             }
-            .padding(20)
+            .padding(.top, 20)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 24)
         }
-        .background(Color(nsColor: .underPageBackgroundColor))
+        .background(Color.clear)
         .sheet(item: $assignTarget) { target in
             AssignMihomoNodeSheet(viewModel: viewModel, target: target)
+                .preferredColorScheme(.dark)
+        }
+    }
+
+    private var pageHeader: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(CockpitTheme.accentBlue.opacity(0.18))
+                    .frame(width: 40, height: 40)
+                Image(systemName: "network")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(CockpitTheme.accentBlue)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("代理管理")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(CockpitTheme.textPrimary)
+                Text("基于 Mihomo 内核管理订阅源、节点测速、全局默认出口与账号绑定。")
+                    .font(.caption)
+                    .foregroundStyle(CockpitTheme.textSecondary)
+            }
+            Spacer()
         }
     }
 
@@ -158,8 +184,8 @@ struct MihomoProxyManagerView: View {
             }
         }
         .padding(16)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08)))
+        .background(CockpitTheme.surfacePanel.opacity(0.90), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(CockpitTheme.borderSubtle))
     }
 
     // MARK: - Global Default Proxy Banner
@@ -196,8 +222,8 @@ struct MihomoProxyManagerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.06)))
+        .background(CockpitTheme.surfacePanel.opacity(0.86), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(CockpitTheme.borderSubtle))
     }
 
     // MARK: - Search & Add Row
@@ -218,8 +244,8 @@ struct MihomoProxyManagerView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08)))
+            .background(CockpitTheme.surfaceInput, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(CockpitTheme.borderSubtle))
             .frame(maxWidth: 380)
 
             Spacer()
@@ -280,7 +306,8 @@ struct MihomoProxyManagerView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 40)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                .background(CockpitTheme.surfaceCard.opacity(0.88), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(CockpitTheme.borderSubtle))
             } else {
                 ForEach(filteredSources) { source in
                     subscriptionCard(source)
@@ -443,11 +470,11 @@ struct MihomoProxyManagerView: View {
                     }
                 }
                 .padding(14)
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45))
+                .background(CockpitTheme.windowBackground.opacity(0.55))
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08)))
+        .background(CockpitTheme.surfaceCard.opacity(0.92), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(CockpitTheme.borderSubtle))
     }
 
     private func nodeRow(source: MihomoProxySource, node: MihomoNode) -> some View {
@@ -535,8 +562,8 @@ struct MihomoProxyManagerView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.06)))
+        .background(CockpitTheme.surfaceTile.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CockpitTheme.borderSubtle))
     }
 
     private func browseAndImportLocalKernel() {

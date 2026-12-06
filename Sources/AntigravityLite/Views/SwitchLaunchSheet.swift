@@ -89,8 +89,8 @@ struct SwitchLaunchSheet: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08)))
+            .background(CockpitTheme.surfaceTile.opacity(0.85), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(CockpitTheme.borderSubtle))
 
             // 2-Tab Client Switcher (Antigravity Desktop + Antigravity CLI, NO IDE)
             HStack(spacing: 6) {
@@ -98,8 +98,8 @@ struct SwitchLaunchSheet: View {
                 clientTabButton(client: .cli, icon: "terminal")
             }
             .padding(4)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
+            .background(CockpitTheme.surfaceInput, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(CockpitTheme.borderSubtle))
 
             // Launch Path Section
             VStack(alignment: .leading, spacing: 8) {
@@ -266,6 +266,7 @@ struct SwitchLaunchSheet: View {
         }
         .padding(22)
         .frame(width: 600)
+        .background(CockpitTheme.surfacePanel)
     }
 
     private func clientTabButton(client: LaunchClient, icon: String) -> some View {

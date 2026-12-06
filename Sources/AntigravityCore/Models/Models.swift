@@ -437,6 +437,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var customMihomoBinaryPath: String
     public var proxyPresets: [ProxyPreset]
     public var autoRefreshMinutes: Int
+    public var backgroundImagePath: String
+    public var backgroundOpacity: Double
 
     public init(
         desktopLaunchPath: String = "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
@@ -450,7 +452,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         mihomoSources: [MihomoProxySource] = [],
         customMihomoBinaryPath: String = "",
         proxyPresets: [ProxyPreset] = [],
-        autoRefreshMinutes: Int = 0
+        autoRefreshMinutes: Int = 0,
+        backgroundImagePath: String = "",
+        backgroundOpacity: Double = 0.28
     ) {
         self.desktopLaunchPath = desktopLaunchPath
         self.cliLaunchPath = cliLaunchPath
@@ -464,6 +468,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.customMihomoBinaryPath = customMihomoBinaryPath
         self.proxyPresets = proxyPresets
         self.autoRefreshMinutes = autoRefreshMinutes
+        self.backgroundImagePath = backgroundImagePath
+        self.backgroundOpacity = backgroundOpacity
     }
 
     // Resilient decoding so existing v1 state.json migrates seamlessly
@@ -481,6 +487,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         customMihomoBinaryPath = try c.decodeIfPresent(String.self, forKey: .customMihomoBinaryPath) ?? ""
         proxyPresets = try c.decodeIfPresent([ProxyPreset].self, forKey: .proxyPresets) ?? []
         autoRefreshMinutes = try c.decodeIfPresent(Int.self, forKey: .autoRefreshMinutes) ?? 0
+        backgroundImagePath = try c.decodeIfPresent(String.self, forKey: .backgroundImagePath) ?? ""
+        backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.28
     }
 }
 
@@ -503,20 +511,49 @@ public struct PersistedState: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Date Parsing Helper
+// MARK: - Cached High-Performance Date Parsing Helper
 
 public enum ISO8601DateParser {
+    private static let lock = NSLock()
+    private static let fractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let standardFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let displayTimestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy/MM/dd HH:mm"
+        return f
+    }()
+    private static var parseCache: [String: Date] = [:]
+
     public static func parse(_ value: String) -> Date? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: trimmed) {
-            return date
+        return lock.withLock {
+            if let cached = parseCache[trimmed] {
+                return cached
+            }
+            let parsed = fractionalFormatter.date(from: trimmed) ?? standardFormatter.date(from: trimmed)
+            if let parsed {
+                if parseCache.count > 256 { parseCache.removeAll(keepingCapacity: true) }
+                parseCache[trimmed] = parsed
+            }
+            return parsed
         }
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: trimmed)
+    }
+
+    public static func formatUpdatedTime(_ timestamp: Int64) -> String {
+        guard timestamp > 0 else { return "--" }
+        let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        return lock.withLock {
+            displayTimestampFormatter.string(from: date)
+        }
     }
 
     public static func formatCountdown(to date: Date?, now: Date = Date()) -> String {
@@ -526,8 +563,8 @@ public enum ISO8601DateParser {
         let days = delta / 86400
         let hours = (delta % 86400) / 3600
         let minutes = (delta % 3600) / 60
-        if days > 0 { return "\(days)天 \(hours)小时" }
-        if hours > 0 { return "\(hours)小时 \(minutes)分" }
-        return "\(max(1, minutes))分钟"
+        if days > 0 { return "\(days)d \(hours)h \(minutes)m" }
+        if hours > 0 { return "\(hours)h \(minutes)m" }
+        return "\(max(1, minutes))m"
     }
 }
