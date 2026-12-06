@@ -9,25 +9,36 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Antigravity Lite", systemImage: "paperplane.circle.fill")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    Task { await viewModel.refreshAllQuotas() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
+                HStack(spacing: 7) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(StudioTheme.solarGradient)
+                            .frame(width: 20, height: 20)
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundStyle(.black.opacity(0.9))
+                    }
+                    Text("Antigravity Lite")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(StudioTheme.inkPrimary)
                 }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isRefreshingAll)
-                .help("刷新全部配额")
+                Spacer()
+                StudioIconButton(
+                    systemName: "arrow.clockwise",
+                    tooltip: "刷新全部配额",
+                    isLoading: viewModel.isRefreshingAll,
+                    size: 24
+                ) {
+                    Task { await viewModel.refreshAllQuotas() }
+                }
             }
 
-            Divider()
+            Divider().overlay(StudioTheme.hairline)
 
             if viewModel.accounts.isEmpty {
                 Text("暂无账号，打开主窗口导入或登录。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StudioTheme.inkSecondary)
                     .padding(.vertical, 8)
             } else {
                 ScrollView {
@@ -40,40 +51,41 @@ struct MenuBarView: View {
                 .frame(maxHeight: 280)
             }
 
-            Divider()
+            Divider().overlay(StudioTheme.hairline)
 
             HStack {
-                Button("打开主窗口") {
+                StudioPrimaryButton(title: "打开主窗口", compact: true) {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
 
                 Spacer()
 
                 Button("退出") {
+                    MihomoRuntimeService.shared.shutdownAll()
                     NSApp.terminate(nil)
                 }
                 .buttonStyle(.plain)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StudioTheme.inkMuted)
             }
         }
         .padding(12)
-        .frame(width: 310)
+        .frame(width: 324)
+        .background(StudioTheme.surface)
     }
 
     private func menuAccountRow(_ account: AntigravityAccount) -> some View {
         let isCurrent = viewModel.isCurrent(account)
         return HStack(spacing: 8) {
-            Image(systemName: isCurrent ? "checkmark.circle.fill" : "circle")
-                .font(.caption)
-                .foregroundStyle(isCurrent ? .green : .secondary)
+            Circle()
+                .fill(isCurrent ? StudioTheme.mint : StudioTheme.inkMuted.opacity(0.4))
+                .frame(width: 7, height: 7)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(account.email)
-                    .font(.caption.weight(isCurrent ? .semibold : .regular))
+                    .font(.caption.weight(isCurrent ? .bold : .medium))
+                    .foregroundStyle(StudioTheme.inkPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let groups = account.quota?.groups, !groups.isEmpty {
@@ -82,7 +94,7 @@ struct MenuBarView: View {
                             if let first = g.buckets.first {
                                 Text("\(g.name) \(first.percentage)%")
                                     .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(StudioTheme.inkSecondary)
                             }
                         }
                     }
@@ -91,7 +103,7 @@ struct MenuBarView: View {
 
             Spacer()
 
-            Button("切号") {
+            StudioSecondaryButton(title: "切号", isDisabled: viewModel.isSwitching, compact: true) {
                 Task {
                     await viewModel.performSwitch(
                         account: account,
@@ -100,11 +112,8 @@ struct MenuBarView: View {
                     )
                 }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(viewModel.isSwitching)
 
-            Button("启动") {
+            StudioPrimaryButton(title: "启动", isDisabled: viewModel.isSwitching, compact: true) {
                 Task {
                     await viewModel.performSwitch(
                         account: account,
@@ -113,12 +122,16 @@ struct MenuBarView: View {
                     )
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.mini)
-            .disabled(viewModel.isSwitching)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(isCurrent ? Color.green.opacity(0.08) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(
+            isCurrent ? StudioTheme.mint.opacity(0.08) : StudioTheme.surfaceWell,
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(isCurrent ? StudioTheme.mint.opacity(0.4) : StudioTheme.hairline, lineWidth: 1)
+        )
     }
 }

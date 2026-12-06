@@ -20,132 +20,175 @@ struct SettingsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Image(systemName: "gearshape.fill")
-                    .font(.title3)
-                    .foregroundStyle(StudioTheme.solar)
-                Text("设置")
-                    .font(.headline)
-                Spacer()
+            StudioSheetHeader(
+                icon: "gearshape.fill",
+                title: "应用设置",
+                subtitle: "客户端路径、外观壁纸、网络与数据迁移"
+            ) { dismiss() }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Section 1: Launch Paths
+                    settingsCard(title: "客户端启动路径（仅 Antigravity 与 CLI，不含 IDE）") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            labeledRow("Antigravity 路径") {
+                                HStack(spacing: 8) {
+                                    StudioTextInput(placeholder: "/Applications/Antigravity.app/Contents/MacOS/Antigravity", text: $desktopPath, monospaced: true)
+                                    StudioSecondaryButton(title: "检测", compact: true) {
+                                        if let found = AntigravityLauncherService.detectDesktopPath() {
+                                            desktopPath = found
+                                        }
+                                    }
+                                }
+                            }
+                            labeledRow("agy CLI 路径") {
+                                HStack(spacing: 8) {
+                                    StudioTextInput(placeholder: "~/.local/bin/agy", text: $cliPath, monospaced: true)
+                                    StudioSecondaryButton(title: "检测", compact: true) {
+                                        if let found = AntigravityLauncherService.detectCLIPath() {
+                                            cliPath = found
+                                        }
+                                    }
+                                }
+                            }
+                            labeledRow("CLI 默认目录") {
+                                StudioTextInput(placeholder: "留空默认用户主目录 ~", text: $cliWorkDir, monospaced: true)
+                            }
+                            HStack(spacing: 14) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("默认切号客户端")
+                                        .font(.caption)
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                    Picker("", selection: $defaultClient) {
+                                        ForEach(LaunchClient.allCases) { client in
+                                            Text(client.title).tag(client)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("CLI 默认启动终端")
+                                        .font(.caption)
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                    Picker("", selection: $defaultTerminal) {
+                                        ForEach(TerminalApp.allCases) { term in
+                                            Text(term.displayName).tag(term)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 2: Appearance
+                    settingsCard(title: "外观壁纸（静态 GPU 缓存，零拖动卡顿）") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                StudioTextInput(placeholder: "留空使用默认暖炭黑工作室渐变", text: $backgroundImagePath, monospaced: true)
+                                StudioSecondaryButton(title: "选择图片", compact: true) {
+                                    chooseBackgroundImage()
+                                }
+                                if !backgroundImagePath.isEmpty {
+                                    StudioSecondaryButton(title: "清除", compact: true) {
+                                        backgroundImagePath = ""
+                                    }
+                                }
+                            }
+                            if !backgroundImagePath.isEmpty {
+                                HStack {
+                                    Text("壁纸亮度 \(Int(backgroundOpacity * 100))%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                    Slider(value: $backgroundOpacity, in: 0.10...0.65, step: 0.05)
+                                        .tint(StudioTheme.solar)
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 3: Network & Refresh
+                    settingsCard(title: "网络与自动刷新") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            labeledRow("备用全局代理 URL") {
+                                StudioTextInput(placeholder: "未选 Mihomo 全局节点时生效，如 http://127.0.0.1:7890", text: $globalProxyURL, monospaced: true)
+                            }
+                            HStack {
+                                Text("定时自动刷新配额")
+                                    .font(.caption)
+                                    .foregroundStyle(StudioTheme.inkSecondary)
+                                Spacer()
+                                Picker("", selection: $autoRefreshMinutes) {
+                                    Text("关闭").tag(0)
+                                    Text("每 10 分钟").tag(10)
+                                    Text("每 30 分钟").tag(30)
+                                    Text("每 60 分钟").tag(60)
+                                }
+                                .labelsHidden()
+                                .frame(width: 140)
+                            }
+                        }
+                    }
+
+                    // Section 4: Migration
+                    settingsCard(title: "从 Cockpit Tools 只读迁移（不修改原数据）") {
+                        VStack(spacing: 10) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("导入 Antigravity 账号")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("从 ~/.antigravity_cockpit 导入账号、令牌与配额快照")
+                                        .font(.caption)
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                }
+                                Spacer()
+                                StudioSecondaryButton(title: "导入账号", isDisabled: !viewModel.hasCockpitImportAvailable, compact: true) {
+                                    viewModel.importFromCockpitTools()
+                                }
+                            }
+                            Divider().overlay(StudioTheme.hairline)
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("导入 Mihomo 代理订阅")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("从 ~/.antigravity_cockpit 导入订阅源与节点列表")
+                                        .font(.caption)
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                }
+                                Spacer()
+                                StudioSecondaryButton(
+                                    title: "导入订阅",
+                                    isDisabled: !viewModel.hasCockpitProxyImportAvailable || !viewModel.mihomoStatus.isInstalled,
+                                    compact: true
+                                ) {
+                                    Task { await viewModel.importCockpitProxySources() }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-
-            Form {
-                Section("客户端启动路径（仅 Antigravity 与 CLI，不含 IDE）") {
-                    HStack {
-                        TextField("Antigravity 路径", text: $desktopPath)
-                        Button("检测") {
-                            if let found = AntigravityLauncherService.detectDesktopPath() {
-                                desktopPath = found
-                            }
-                        }
-                    }
-                    HStack {
-                        TextField("agy CLI 路径", text: $cliPath)
-                        Button("检测") {
-                            if let found = AntigravityLauncherService.detectCLIPath() {
-                                cliPath = found
-                            }
-                        }
-                    }
-                    TextField("CLI 默认工作目录（留空为 ~）", text: $cliWorkDir)
-
-                    Picker("默认切号客户端", selection: $defaultClient) {
-                        ForEach(LaunchClient.allCases) { client in
-                            Text(client.title).tag(client)
-                        }
-                    }
-
-                    Picker("CLI 默认启动终端", selection: $defaultTerminal) {
-                        ForEach(TerminalApp.allCases) { term in
-                            Text(term.displayName).tag(term)
-                        }
-                    }
-                }
-
-                Section("外观与背景壁纸（静态 GPU 缓存，不影响拖动流畅度）") {
-                    HStack {
-                        TextField("留空使用默认深海暗夜渐变", text: $backgroundImagePath)
-                        Button("选择图片") {
-                            chooseBackgroundImage()
-                        }
-                        if !backgroundImagePath.isEmpty {
-                            Button("清除") {
-                                backgroundImagePath = ""
-                            }
-                        }
-                    }
-                    if !backgroundImagePath.isEmpty {
-                        HStack {
-                            Text("壁纸亮度 (\(Int(backgroundOpacity * 100))%)")
-                                .font(.caption)
-                            Slider(value: $backgroundOpacity, in: 0.10...0.65, step: 0.05)
-                        }
-                    }
-                }
-
-                Section("网络与自动刷新") {
-                    TextField("备用全局代理 URL（未选 Mihomo 全局节点时生效）", text: $globalProxyURL)
-                    Picker("定时自动刷新配额", selection: $autoRefreshMinutes) {
-                        Text("关闭").tag(0)
-                        Text("每 10 分钟").tag(10)
-                        Text("每 30 分钟").tag(30)
-                        Text("每 60 分钟").tag(60)
-                    }
-                }
-
-                Section("数据迁移（只读导入，不改动原 Cockpit Tools 数据）") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("导入 Antigravity 账号")
-                                .font(.subheadline)
-                            Text("从 ~/.antigravity_cockpit 导入账号、令牌与配额快照")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("导入账号") {
-                            viewModel.importFromCockpitTools()
-                        }
-                        .disabled(!viewModel.hasCockpitImportAvailable)
-                    }
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("导入 Mihomo 代理订阅")
-                                .font(.subheadline)
-                            Text("从 ~/.antigravity_cockpit 导入订阅源与节点配置")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("导入订阅") {
-                            Task { await viewModel.importCockpitProxySources() }
-                        }
-                        .disabled(!viewModel.hasCockpitProxyImportAvailable || !viewModel.mihomoStatus.isInstalled)
-                    }
-                }
-            }
-            .formStyle(.grouped)
 
             if let errorMsg {
                 Text(errorMsg)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StudioTheme.coral)
             }
+
+            Divider().overlay(StudioTheme.hairline)
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                StudioSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("保存设置") {
+                StudioPrimaryButton(title: "保存设置", systemImage: "checkmark") {
                     save()
                 }
-                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20)
-        .frame(width: 580, height: 590)
+        .padding(22)
+        .frame(width: 580, height: 610)
         .background(StudioTheme.surface)
         .onAppear {
             desktopPath = viewModel.settings.desktopLaunchPath
@@ -157,6 +200,28 @@ struct SettingsSheet: View {
             autoRefreshMinutes = viewModel.settings.autoRefreshMinutes
             backgroundImagePath = viewModel.settings.backgroundImagePath
             backgroundOpacity = viewModel.settings.backgroundOpacity
+        }
+    }
+
+    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(StudioTheme.amber)
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(StudioTheme.hairline))
+    }
+
+    private func labeledRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(StudioTheme.inkSecondary)
+            content()
         }
     }
 

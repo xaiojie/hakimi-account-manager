@@ -42,7 +42,7 @@ struct MihomoProxyManagerView: View {
     private var pageHeader: some View {
         HStack(spacing: 12) {
             ZStack {
-                Circle()
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(StudioTheme.solar.opacity(0.16))
                     .frame(width: 40, height: 40)
                 Image(systemName: "dot.radiowaves.left.and.right")
@@ -53,7 +53,7 @@ struct MihomoProxyManagerView: View {
                 Text("Mihomo 代理中心")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(StudioTheme.inkPrimary)
-                Text("管理 Mihomo 订阅内核、节点延迟测速、全局默认出口与账号绑定。")
+                Text("管理 Mihomo 订阅内核、节点真实测速、全局默认出口与账号绑定。")
                     .font(.caption)
                     .foregroundStyle(StudioTheme.inkSecondary)
             }
@@ -61,26 +61,27 @@ struct MihomoProxyManagerView: View {
         }
     }
 
-    // MARK: - Mihomo Kernel Card (Mirrors Cockpit Tools)
+    // MARK: - Mihomo Kernel Card
 
     private var kernelCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.blue.opacity(0.16))
-                        .frame(width: 38, height: 38)
+                        .fill(StudioTheme.solar.opacity(0.14))
+                        .frame(width: 36, height: 36)
                     Image(systemName: "cpu")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.blue)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(StudioTheme.solar)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("代理内核")
+                    Text("Mihomo 代理内核")
                         .font(.headline)
-                    Text("Mihomo 用于运行订阅代理节点与本地端口转发。支持自动复用本机内核、在线下载或本地导入。")
+                        .foregroundStyle(StudioTheme.inkPrimary)
+                    Text("自动复用本机已安装内核，也支持 GitHub 一键下载或本地导入，不修改系统代理。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioTheme.inkSecondary)
                 }
 
                 Spacer()
@@ -88,39 +89,36 @@ struct MihomoProxyManagerView: View {
                 HStack(spacing: 5) {
                     Image(systemName: viewModel.mihomoStatus.isInstalled ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     Text(viewModel.mihomoStatus.isInstalled ? "已安装" : "未安装")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption.weight(.bold))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(
-                    (viewModel.mihomoStatus.isInstalled ? Color.green : Color.orange).opacity(0.16),
+                    (viewModel.mihomoStatus.isInstalled ? StudioTheme.mint : StudioTheme.amber).opacity(0.16),
                     in: Capsule()
                 )
-                .foregroundStyle(viewModel.mihomoStatus.isInstalled ? .green : .orange)
+                .foregroundStyle(viewModel.mihomoStatus.isInstalled ? StudioTheme.mint : StudioTheme.amber)
             }
 
             if showKernelDetails {
-                Divider()
+                Divider().overlay(StudioTheme.hairline)
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             Text("Mihomo \(MihomoEngineManager.pinnedVersion)")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.subheadline.weight(.bold))
                             if let ver = viewModel.mihomoStatus.version {
-                                Text("已安装: \(ver)")
-                                    .font(.caption)
-                                    .foregroundStyle(.green)
+                                Text("当前版本 \(ver)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(StudioTheme.mint)
                             }
                             Text("· \(viewModel.mihomoStatus.sourceDescription)")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(StudioTheme.inkSecondary)
                         }
-                        Text("从 GitHub 官方发布下载到应用目录，不发送账号 Token，不修改系统代理。本地导入支持 .gz 压缩包或 mihomo 可执行文件。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                         Text(viewModel.mihomoStatus.binaryPath ?? viewModel.mihomoStatus.recommendedAssetName)
                             .font(.caption2.monospaced())
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(StudioTheme.inkMuted)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -128,58 +126,45 @@ struct MihomoProxyManagerView: View {
                     Spacer()
 
                     HStack(spacing: 8) {
-                        Button {
+                        StudioSecondaryButton(title: "本地导入", systemImage: "square.and.arrow.down", isDisabled: viewModel.isDownloadingMihomo, compact: true) {
                             browseAndImportLocalKernel()
-                        } label: {
-                            Label("本地导入", systemImage: "square.and.arrow.down")
                         }
-                        .buttonStyle(.bordered)
-                        .disabled(viewModel.isDownloadingMihomo)
 
-                        Button {
+                        StudioPrimaryButton(
+                            title: viewModel.isDownloadingMihomo
+                                ? "\(Int(viewModel.mihomoDownloadProgress * 100))%"
+                                : (viewModel.mihomoStatus.isInstalled ? "重新下载" : "下载安装"),
+                            systemImage: "arrow.down.circle",
+                            isLoading: viewModel.isDownloadingMihomo,
+                            compact: true
+                        ) {
                             Task { await viewModel.downloadMihomoKernel() }
-                        } label: {
-                            if viewModel.isDownloadingMihomo {
-                                HStack(spacing: 6) {
-                                    ProgressView().controlSize(.small)
-                                    Text("\(Int(viewModel.mihomoDownloadProgress * 100))%")
-                                }
-                            } else {
-                                Label(viewModel.mihomoStatus.isInstalled ? "重新下载" : "下载安装", systemImage: "arrow.down.circle")
-                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(viewModel.isDownloadingMihomo)
 
-                        Button {
+                        StudioIconButton(systemName: "arrow.clockwise", tooltip: "重新检测 Mihomo 内核", size: 28) {
                             viewModel.refreshMihomoStatus()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
                         }
-                        .buttonStyle(.bordered)
-                        .help("重新检测 Mihomo 内核")
 
-                        Button(showKernelDetails ? "收起详情" : "展开详情") {
-                            showKernelDetails.toggle()
+                        StudioSecondaryButton(title: "收起", compact: true) {
+                            showKernelDetails = false
                         }
-                        .buttonStyle(.bordered)
                     }
                 }
 
                 if viewModel.isDownloadingMihomo {
                     ProgressView(value: viewModel.mihomoDownloadProgress)
-                        .progressViewStyle(.linear)
+                        .tint(StudioTheme.solar)
                 }
             } else {
                 HStack {
                     Text("Mihomo \(viewModel.mihomoStatus.version ?? MihomoEngineManager.pinnedVersion) · \(viewModel.mihomoStatus.sourceDescription)")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioTheme.inkSecondary)
                     Spacer()
                     Button("展开详情") { showKernelDetails = true }
                         .buttonStyle(.plain)
                         .font(.caption)
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(StudioTheme.solar)
                 }
             }
         }
@@ -193,30 +178,28 @@ struct MihomoProxyManagerView: View {
     private var globalDefaultBanner: some View {
         HStack(spacing: 10) {
             Image(systemName: "globe")
-                .foregroundStyle(.blue)
+                .foregroundStyle(StudioTheme.mint)
             Text("全局默认出口：")
                 .font(.subheadline.weight(.medium))
             if let sourceId = viewModel.settings.globalMihomoSourceId,
                let nodeName = viewModel.settings.globalMihomoNodeName,
                let src = viewModel.settings.mihomoSources.first(where: { $0.id == sourceId }) {
                 Text("\(src.name) · \(nodeName)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.blue)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(StudioTheme.mint)
                 Spacer()
-                Button("清除全局") {
+                StudioSecondaryButton(title: "清除全局", compact: true) {
                     viewModel.setGlobalMihomoNode(sourceId: nil, nodeName: nil)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             } else if let url = ProxyResolver.normalizeProxyURL(viewModel.settings.globalProxyURL) {
                 Text(ProxyResolver.redactedDisplay(url))
                     .font(.subheadline.monospaced())
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(StudioTheme.mint)
                 Spacer()
             } else {
-                Text("跟随系统网络（可在下方订阅节点中点击「设为全局」，或直接点「分配 →」绑定给指定账号）")
+                Text("跟随系统网络（可在下方订阅节点中点「设为全局」，或点「分配 →」绑定给指定账号）")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StudioTheme.inkSecondary)
                 Spacer()
             }
         }
@@ -226,18 +209,19 @@ struct MihomoProxyManagerView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(StudioTheme.hairline))
     }
 
-    // MARK: - Search & Add Row
+    // MARK: - Search & Action Row
 
     private var searchAndActionRow: some View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StudioTheme.inkMuted)
                 TextField("搜索订阅或节点名称...", text: $searchQuery)
                     .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
                 if !searchQuery.isEmpty {
                     Button { searchQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(StudioTheme.inkMuted)
                     }
                     .buttonStyle(.plain)
                 }
@@ -251,29 +235,24 @@ struct MihomoProxyManagerView: View {
             Spacer()
 
             if viewModel.hasCockpitProxyImportAvailable {
-                Button {
+                StudioSecondaryButton(
+                    title: viewModel.isImportingProxySource ? "导入中..." : "从 Cockpit 导入订阅",
+                    systemImage: "square.and.arrow.down",
+                    isDisabled: viewModel.isImportingProxySource || !viewModel.mihomoStatus.isInstalled,
+                    compact: true
+                ) {
                     Task { await viewModel.importCockpitProxySources() }
-                } label: {
-                    if viewModel.isImportingProxySource {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("导入中...")
-                        }
-                    } else {
-                        Label("从 Cockpit 导入订阅", systemImage: "square.and.arrow.down")
-                    }
                 }
-                .buttonStyle(.bordered)
-                .disabled(viewModel.isImportingProxySource || !viewModel.mihomoStatus.isInstalled)
             }
 
-            Button {
+            StudioPrimaryButton(
+                title: "添加代理",
+                systemImage: "plus",
+                isDisabled: !viewModel.mihomoStatus.isInstalled,
+                compact: true
+            ) {
                 viewModel.showAddMihomoProxySheet = true
-            } label: {
-                Label("添加代理", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(!viewModel.mihomoStatus.isInstalled)
         }
     }
 
@@ -285,23 +264,23 @@ struct MihomoProxyManagerView: View {
             HStack {
                 Text("\(filteredSources.count) 项代理")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StudioTheme.inkSecondary)
                 Spacer()
-                Text("展开选择节点，支持真实延迟测速、分配到全部/指定账号或设为全局默认")
+                Text("展开选择节点，支持 Mihomo 真实延迟测速、分配到全部/指定账号或设为全局默认")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(StudioTheme.inkMuted)
             }
 
             if filteredSources.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "tray")
-                        .font(.system(size: 36))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 32))
+                        .foregroundStyle(StudioTheme.inkMuted)
                     Text("尚未添加任何 Mihomo 订阅或代理节点")
                         .font(.headline)
                     Text("点击「从 Cockpit 导入订阅」可直接导入你现有的订阅，或点击「+ 添加代理」粘贴订阅链接 / 节点链接。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioTheme.inkSecondary)
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
@@ -327,28 +306,28 @@ struct MihomoProxyManagerView: View {
         }
 
         return VStack(alignment: .leading, spacing: 0) {
-            // Summary Header Row (mirrors Screenshot 1 subscription card)
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.blue.opacity(0.14))
+                        .fill(StudioTheme.solar.opacity(0.14))
                         .frame(width: 36, height: 36)
-                    Image(systemName: source.kind == .subscription ? "arrow.down.to.line.compact" : "network")
+                    Image(systemName: source.kind == .subscription ? "arrow.down.to.line.compact" : "dot.radiowaves.left.and.right")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(StudioTheme.solar)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(source.name)
-                        .font(.system(size: 14.5, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundStyle(StudioTheme.inkPrimary)
                     HStack(spacing: 6) {
                         Text("\(source.kind.displayLabel) · \(leafCount) 节点\(groupCount > 0 ? " / \(groupCount) 分组" : "")")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StudioTheme.inkSecondary)
                         if let err = source.lastError, !err.isEmpty {
                             Text("· \(err)")
                                 .font(.caption)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(StudioTheme.amber)
                                 .lineLimit(1)
                         }
                     }
@@ -361,57 +340,31 @@ struct MihomoProxyManagerView: View {
                         if let usedText = usage.formattedUsageText {
                             Text(usedText)
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(StudioTheme.inkPrimary)
                         }
                         if let expireText = usage.formattedExpireText {
                             Text(expireText)
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(StudioTheme.inkMuted)
                         }
                     }
                 }
 
-                Button {
-                    if let first = source.leafNodes.first {
+                StudioPrimaryButton(title: "分配", systemImage: "arrow.right", isDisabled: source.nodes.isEmpty, compact: true) {
+                    if let first = source.nodes.first {
                         assignTarget = AssignNodeTarget(source: source, preselectedNodeName: first.name)
                     }
-                } label: {
-                    Label("分配", systemImage: "arrow.right")
-                        .labelStyle(.titleAndIcon)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(source.leafNodes.isEmpty)
 
                 if source.subscriptionURL != nil {
-                    Button {
+                    StudioIconButton(systemName: "arrow.clockwise", tooltip: "更新订阅", isLoading: isRefreshing, size: 28) {
                         Task { await viewModel.refreshMihomoSource(source) }
-                    } label: {
-                        if isRefreshing {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isRefreshing)
-                    .help("更新订阅")
                 }
 
-                Button {
-                    if isExpanded {
-                        expandedSourceIds.remove(source.id)
-                    } else {
-                        expandedSourceIds.insert(source.id)
-                    }
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .frame(width: 22, height: 22)
+                StudioIconButton(systemName: isExpanded ? "chevron.up" : "chevron.down", tooltip: isExpanded ? "收起节点" : "展开节点", size: 28) {
+                    if isExpanded { expandedSourceIds.remove(source.id) } else { expandedSourceIds.insert(source.id) }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(isExpanded ? "收起节点" : "展开节点")
 
                 Menu {
                     Button("一键测速全部节点") {
@@ -429,7 +382,8 @@ struct MihomoProxyManagerView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .frame(width: 22, height: 22)
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                        .frame(width: 26, height: 26)
                 }
                 .menuStyle(.borderlessButton)
                 .frame(width: 26)
@@ -437,30 +391,25 @@ struct MihomoProxyManagerView: View {
             .padding(14)
             .contentShape(Rectangle())
             .onTapGesture {
-                if isExpanded {
-                    expandedSourceIds.remove(source.id)
-                } else {
-                    expandedSourceIds.insert(source.id)
-                }
+                if isExpanded { expandedSourceIds.remove(source.id) } else { expandedSourceIds.insert(source.id) }
             }
 
             if isExpanded {
-                Divider()
+                Divider().overlay(StudioTheme.hairline)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("节点列表（\(visibleNodes.count)）")
+                        Text("节点与分组（\(visibleNodes.count)）")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StudioTheme.inkSecondary)
                         Spacer()
-                        Button {
+                        StudioSecondaryButton(
+                            title: "一键测速全部",
+                            systemImage: "bolt.horizontal.fill",
+                            isDisabled: !viewModel.mihomoStatus.isInstalled,
+                            compact: true
+                        ) {
                             Task { await viewModel.testAllNodes(in: source) }
-                        } label: {
-                            Label("一键测速全部", systemImage: "bolt.horizontal.fill")
-                                .font(.caption)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(!viewModel.mihomoStatus.isInstalled)
                     }
 
                     LazyVStack(spacing: 6) {
@@ -491,23 +440,24 @@ struct MihomoProxyManagerView: View {
             Text(node.isGroup ? "分组" : node.protocolType.uppercased())
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                 .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background((node.isGroup ? Color.indigo : Color.blue).opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-                .foregroundStyle(node.isGroup ? .indigo : .blue)
+                .padding(.vertical, 2.5)
+                .background((node.isGroup ? StudioTheme.iris : StudioTheme.solar).opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
+                .foregroundStyle(node.isGroup ? StudioTheme.iris : StudioTheme.amber)
                 .frame(minWidth: 56)
 
             Text(node.name)
                 .font(.subheadline)
+                .foregroundStyle(StudioTheme.inkPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             if isGlobal {
                 Text("全局默认")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 10, weight: .bold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.green.opacity(0.16), in: Capsule())
-                    .foregroundStyle(.green)
+                    .background(StudioTheme.mint.opacity(0.18), in: Capsule())
+                    .foregroundStyle(StudioTheme.mint)
             }
 
             if boundCount > 0 {
@@ -515,8 +465,8 @@ struct MihomoProxyManagerView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.purple.opacity(0.15), in: Capsule())
-                    .foregroundStyle(.purple)
+                    .background(StudioTheme.solar.opacity(0.16), in: Capsule())
+                    .foregroundStyle(StudioTheme.amber)
             }
 
             Spacer()
@@ -525,40 +475,27 @@ struct MihomoProxyManagerView: View {
                 if delay > 0 {
                     Text("\(delay) ms")
                         .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(delay < 300 ? .green : (delay < 800 ? .orange : .red))
+                        .foregroundStyle(delay < 300 ? StudioTheme.mint : (delay < 800 ? StudioTheme.amber : StudioTheme.coral))
                         .frame(width: 58, alignment: .trailing)
                 } else {
                     Text("超时")
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StudioTheme.coral)
                         .frame(width: 58, alignment: .trailing)
                 }
             }
 
-            Button {
+            StudioSecondaryButton(title: isTesting ? "测速中" : "测速", isDisabled: isTesting, compact: true) {
                 Task { await viewModel.testMihomoNodeDelay(source: source, nodeName: node.name) }
-            } label: {
-                if isTesting {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Text("测速")
-                }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(isTesting)
 
-            Button("设为全局") {
+            StudioSecondaryButton(title: "设为全局", compact: true) {
                 viewModel.setGlobalMihomoNode(sourceId: source.id, nodeName: node.name)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
 
-            Button("分配") {
+            StudioPrimaryButton(title: "分配", compact: true) {
                 assignTarget = AssignNodeTarget(source: source, preselectedNodeName: node.name)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.mini)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -578,7 +515,7 @@ struct MihomoProxyManagerView: View {
     }
 }
 
-// MARK: - Add Proxy Sheet (Mirrors Screenshot 2)
+// MARK: - Add Proxy Sheet (Unified StudioTheme)
 
 struct AddMihomoProxySheet: View {
     @Bindable var viewModel: AppViewModel
@@ -593,7 +530,6 @@ struct AddMihomoProxySheet: View {
     @State private var customName: String = ""
     @State private var pasteText: String = ""
 
-    // Manual fields
     @State private var manualProtocol: String = "socks5"
     @State private var manualHost: String = ""
     @State private var manualPort: String = "7890"
@@ -606,46 +542,44 @@ struct AddMihomoProxySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("添加代理")
-                    .font(.headline)
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
+            StudioSheetHeader(
+                icon: "plus",
+                title: "添加 Mihomo 代理",
+                subtitle: "支持订阅链接、Clash YAML、多协议节点链接与手动节点"
+            ) { dismiss() }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("自定义名称（可选）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("自动命名，导入后可修改", text: $customName)
-                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(StudioTheme.inkSecondary)
+                StudioTextInput(placeholder: "自动命名，导入后可修改", text: $customName)
             }
 
-            Picker("", selection: $tab) {
-                ForEach(ImportTab.allCases, id: \.self) { t in
-                    Text(t.rawValue).tag(t)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 220)
+            StudioSegmentBar(
+                items: [
+                    (.paste, "粘贴导入", "doc.on.clipboard"),
+                    (.manual, "手动填写", "slider.horizontal.3")
+                ],
+                selection: $tab
+            )
+            .frame(width: 260)
 
             if tab == .paste {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("粘贴订阅地址、Clash/Mihomo YAML 或节点链接（vless / vmess / trojan / ss / hy2 / socks5 / http）")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioTheme.inkSecondary)
                     TextEditor(text: $pasteText)
                         .font(.system(size: 12.5, design: .monospaced))
+                        .scrollContentBackground(.hidden)
+                        .foregroundStyle(StudioTheme.inkPrimary)
                         .frame(height: 150)
-                        .padding(6)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
+                        .padding(8)
+                        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong))
                     Text("订阅地址会自动以 Clash Meta / Verge UA 拉取节点及流量到期头，并由本地 Mihomo 内核原生解析。")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(StudioTheme.inkMuted)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
@@ -653,27 +587,25 @@ struct AddMihomoProxySheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("协议")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(StudioTheme.inkSecondary)
                             Picker("", selection: $manualProtocol) {
                                 Text("SOCKS5").tag("socks5")
                                 Text("HTTP").tag("http")
                             }
                             .labelsHidden()
-                            .frame(width: 120)
+                            .frame(width: 110)
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             Text("服务器地址")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
-                            TextField("127.0.0.1 或域名", text: $manualHost)
-                                .textFieldStyle(.roundedBorder)
+                                .foregroundStyle(StudioTheme.inkSecondary)
+                            StudioTextInput(placeholder: "127.0.0.1 或域名", text: $manualHost, monospaced: true)
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             Text("端口")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
-                            TextField("7890", text: $manualPort)
-                                .textFieldStyle(.roundedBorder)
+                                .foregroundStyle(StudioTheme.inkSecondary)
+                            StudioTextInput(placeholder: "7890", text: $manualPort, monospaced: true)
                                 .frame(width: 90)
                         }
                     }
@@ -682,22 +614,21 @@ struct AddMihomoProxySheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("用户名（可选）")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
-                            TextField("可选", text: $manualUsername)
-                                .textFieldStyle(.roundedBorder)
+                                .foregroundStyle(StudioTheme.inkSecondary)
+                            StudioTextInput(placeholder: "可选", text: $manualUsername)
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             Text("密码（可选）")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
-                            SecureField("可选", text: $manualPassword)
-                                .textFieldStyle(.roundedBorder)
+                                .foregroundStyle(StudioTheme.inkSecondary)
+                            StudioTextInput(placeholder: "可选", text: $manualPassword, isSecure: true)
                         }
                     }
 
                     if manualProtocol == "http" {
                         Toggle("启用 TLS (HTTPS 代理)", isOn: $manualTLS)
                             .font(.caption)
+                            .tint(StudioTheme.solar)
                     }
                 }
             }
@@ -705,42 +636,37 @@ struct AddMihomoProxySheet: View {
             if let errorText {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StudioTheme.coral)
                     Text(errorText)
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StudioTheme.coral)
                 }
-                .padding(8)
+                .padding(9)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                .background(StudioTheme.coral.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.coral.opacity(0.35)))
             }
 
-            Divider()
+            Divider().overlay(StudioTheme.hairline)
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                StudioSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
 
-                Button {
+                StudioPrimaryButton(
+                    title: isSubmitting ? "解析导入中..." : "导入",
+                    systemImage: "square.and.arrow.down",
+                    isLoading: isSubmitting
+                ) {
                     submit()
-                } label: {
-                    if isSubmitting {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("解析导入中...")
-                        }
-                    } else {
-                        Label("导入", systemImage: "square.and.arrow.down")
-                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isSubmitting)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
-        .frame(width: 540)
+        .frame(width: 550)
+        .background(StudioTheme.surface)
     }
 
     private func submit() {
@@ -777,7 +703,7 @@ struct AddMihomoProxySheet: View {
     }
 }
 
-// MARK: - Assign Mihomo Node to Accounts Sheet
+// MARK: - Assign Mihomo Node to Accounts Sheet (Unified StudioTheme)
 
 struct AssignNodeTarget: Identifiable {
     let id = UUID()
@@ -810,96 +736,101 @@ struct AssignMihomoNodeSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("分配 Mihomo 代理节点")
-                    .font(.headline)
-                Spacer()
-                Text(target.source.name)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
-            }
+            StudioSheetHeader(
+                icon: "arrow.triangle.branch",
+                title: "分配 Mihomo 代理节点",
+                subtitle: "将指定出口节点批量绑定给 Antigravity 账号",
+                badgeText: target.source.name
+            ) { dismiss() }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("1. 选择出口节点")
-                    .font(.subheadline.weight(.medium))
-                TextField("过滤节点名称...", text: $nodeSearch)
-                    .textFieldStyle(.roundedBorder)
-                Picker("出口节点", selection: $selectedNodeName) {
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(StudioTheme.inkSecondary)
+                StudioTextInput(placeholder: "过滤节点或策略组名称...", text: $nodeSearch)
+                Picker("", selection: $selectedNodeName) {
                     ForEach(filteredNodes) { node in
                         let delayLabel = node.delayMs.map { $0 > 0 ? " (\($0) ms)" : " (超时)" } ?? ""
-                        Text("[\(node.protocolType.uppercased())] \(node.name)\(delayLabel)")
+                        let tag = node.isGroup ? "分组" : node.protocolType.uppercased()
+                        Text("[\(tag)] \(node.name)\(delayLabel)")
                             .tag(node.name)
                     }
                 }
                 .labelsHidden()
             }
-
-            Divider()
+            .padding(12)
+            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("2. 选择要绑定的 Antigravity 账号（已选 \(selectedAccountIds.count)/\(viewModel.accounts.count)）")
-                        .font(.subheadline.weight(.medium))
+                    Text("2. 绑定到 Antigravity 账号（已选 \(selectedAccountIds.count)/\(viewModel.accounts.count)）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(StudioTheme.inkSecondary)
                     Spacer()
-                    Button(selectedAccountIds.count == viewModel.accounts.count ? "取消全选" : "全选所有账号") {
+                    StudioSecondaryButton(
+                        title: selectedAccountIds.count == viewModel.accounts.count ? "取消全选" : "全选所有账号",
+                        compact: true
+                    ) {
                         if selectedAccountIds.count == viewModel.accounts.count {
                             selectedAccountIds.removeAll()
                         } else {
                             selectedAccountIds = Set(viewModel.accounts.map(\.id))
                         }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
 
                 if viewModel.accounts.isEmpty {
                     Text("当前还没有账号，可勾选下方「同时设为全局默认」。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StudioTheme.inkSecondary)
                 } else {
                     ScrollView {
                         VStack(spacing: 5) {
                             ForEach(viewModel.accounts) { acc in
                                 let checked = selectedAccountIds.contains(acc.id)
                                 Button {
-                                    if checked {
-                                        selectedAccountIds.remove(acc.id)
-                                    } else {
-                                        selectedAccountIds.insert(acc.id)
-                                    }
+                                    if checked { selectedAccountIds.remove(acc.id) } else { selectedAccountIds.insert(acc.id) }
                                 } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                            .foregroundStyle(checked ? Color.accentColor : .secondary)
+                                            .foregroundStyle(checked ? StudioTheme.solar : StudioTheme.inkMuted)
                                         Text(acc.email)
                                             .font(.subheadline)
+                                            .foregroundStyle(StudioTheme.inkPrimary)
                                         Spacer()
                                         Text(ProxyResolver.displayBadge(for: acc, settings: viewModel.settings))
                                             .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(StudioTheme.inkMuted)
                                     }
                                     .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                                    .padding(.vertical, 7)
+                                    .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(checked ? StudioTheme.solar.opacity(0.4) : StudioTheme.hairline))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
                     }
-                    .frame(maxHeight: 180)
+                    .frame(maxHeight: 185)
                 }
 
-                Toggle("同时设为全局默认代理", isOn: $alsoSetGlobal)
+                Toggle("同时设为全局默认出口", isOn: $alsoSetGlobal)
                     .font(.caption)
+                    .tint(StudioTheme.solar)
             }
 
-            Divider()
+            Divider().overlay(StudioTheme.hairline)
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                StudioSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("确认分配") {
+                StudioPrimaryButton(
+                    title: "确认分配",
+                    systemImage: "checkmark",
+                    isDisabled: selectedNodeName.isEmpty || (selectedAccountIds.isEmpty && !alsoSetGlobal)
+                ) {
                     if !selectedAccountIds.isEmpty {
                         viewModel.assignMihomoNode(
                             sourceId: target.source.id,
@@ -912,12 +843,11 @@ struct AssignMihomoNodeSheet: View {
                     }
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(selectedNodeName.isEmpty || (selectedAccountIds.isEmpty && !alsoSetGlobal))
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
-        .frame(width: 520)
+        .frame(width: 530)
+        .background(StudioTheme.surface)
     }
 }

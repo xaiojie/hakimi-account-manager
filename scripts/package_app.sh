@@ -28,13 +28,14 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$BUNDLE_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$BUNDLE_NAME"
 
-# Generate a clean native vector macOS .icns app icon via swift + iconutil
+# Generate bespoke Obsidian + Solar Tangerine Orbital Prism macOS .icns icon
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"
 
 swift - "$ICONSET_DIR" <<'SWIFT'
 import AppKit
+import CoreGraphics
 import Foundation
 
 let iconsetPath = CommandLine.arguments[1]
@@ -52,7 +53,8 @@ let sizes: [(Int, String)] = [
 ]
 
 for (px, filename) in sizes {
-    let size = NSSize(width: px, height: px)
+    let w = CGFloat(px)
+    let size = NSSize(width: w, height: w)
     let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
         pixelsWide: px,
@@ -65,35 +67,154 @@ for (px, filename) in sizes {
         bytesPerRow: 0,
         bitsPerPixel: 0
     )!
+
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    let nsCtx = NSGraphicsContext(bitmapImageRep: rep)!
+    NSGraphicsContext.current = nsCtx
+    let cg = nsCtx.cgContext
+    cg.setAllowsAntialiasing(true)
+    cg.setShouldAntialias(true)
 
     let rect = NSRect(origin: .zero, size: size)
-    let inset = CGFloat(px) * 0.08
+    let inset = w * 0.085
     let cardRect = rect.insetBy(dx: inset, dy: inset)
-    let radius = CGFloat(px) * 0.22
-    let path = NSBezierPath(roundedRect: cardRect, xRadius: radius, yRadius: radius)
+    let radius = cardRect.width * 0.225
+    let squircle = NSBezierPath(roundedRect: cardRect, xRadius: radius, yRadius: radius)
 
-    let gradient = NSGradient(
-        starting: NSColor(calibratedRed: 1.00, green: 0.43, blue: 0.18, alpha: 1.0),
-        ending: NSColor(calibratedRed: 0.98, green: 0.67, blue: 0.14, alpha: 1.0)
+    // 1. Subtle outer drop shadow for macOS Dock depth
+    cg.saveGState()
+    cg.setShadow(offset: CGSize(width: 0, height: -w * 0.015), blur: w * 0.035, color: NSColor.black.withAlphaComponent(0.45).cgColor)
+    NSColor(calibratedRed: 0.075, green: 0.075, blue: 0.090, alpha: 1.0).setFill()
+    squircle.fill()
+    cg.restoreGState()
+
+    // 2. Clip inside squircle for obsidian base + warm ambient glow + specular top sheen
+    cg.saveGState()
+    squircle.addClip()
+
+    let baseGrad = NSGradient(
+        starting: NSColor(calibratedRed: 0.135, green: 0.135, blue: 0.155, alpha: 1.0),
+        ending: NSColor(calibratedRed: 0.055, green: 0.055, blue: 0.068, alpha: 1.0)
     )!
-    gradient.draw(in: path, angle: -45)
+    baseGrad.draw(in: cardRect, angle: -90)
 
-    // Stylized "A" / delta arrow mark
-    let w = CGFloat(px)
-    let arrow = NSBezierPath()
-    arrow.move(to: NSPoint(x: w * 0.50, y: w * 0.76))
-    arrow.line(to: NSPoint(x: w * 0.27, y: w * 0.26))
-    arrow.line(to: NSPoint(x: w * 0.41, y: w * 0.34))
-    arrow.line(to: NSPoint(x: w * 0.50, y: w * 0.56))
-    arrow.line(to: NSPoint(x: w * 0.59, y: w * 0.34))
-    arrow.line(to: NSPoint(x: w * 0.73, y: w * 0.26))
-    arrow.close()
-    NSColor.white.setFill()
-    arrow.fill()
+    // Warm solar radial glow behind center emblem
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let solarGlow = CGGradient(
+        colorsSpace: colorSpace,
+        colors: [
+            NSColor(calibratedRed: 1.0, green: 0.44, blue: 0.19, alpha: 0.34).cgColor,
+            NSColor(calibratedRed: 0.98, green: 0.66, blue: 0.15, alpha: 0.10).cgColor,
+            NSColor.clear.cgColor
+        ] as CFArray,
+        locations: [0.0, 0.45, 1.0]
+    )!
+    cg.drawRadialGradient(
+        solarGlow,
+        startCenter: CGPoint(x: w * 0.50, y: w * 0.46),
+        startRadius: 0,
+        endCenter: CGPoint(x: w * 0.50, y: w * 0.46),
+        endRadius: w * 0.42,
+        options: []
+    )
 
+    // Subtle mint orbital glow at top-right
+    let mintGlow = CGGradient(
+        colorsSpace: colorSpace,
+        colors: [
+            NSColor(calibratedRed: 0.18, green: 0.83, blue: 0.66, alpha: 0.24).cgColor,
+            NSColor.clear.cgColor
+        ] as CFArray,
+        locations: [0.0, 1.0]
+    )!
+    cg.drawRadialGradient(
+        mintGlow,
+        startCenter: CGPoint(x: w * 0.68, y: w * 0.72),
+        startRadius: 0,
+        endCenter: CGPoint(x: w * 0.68, y: w * 0.72),
+        endRadius: w * 0.28,
+        options: []
+    )
+
+    // 3. Tilted orbital ring ellipse passing behind & around the levitating prism
+    cg.saveGState()
+    cg.translateBy(x: w * 0.50, y: w * 0.49)
+    cg.rotate(by: -0.34)
+    let orbitRect = CGRect(x: -w * 0.30, y: -w * 0.105, width: w * 0.60, height: w * 0.21)
+    let orbitPath = NSBezierPath(ovalIn: orbitRect)
+    orbitPath.lineWidth = max(1.0, w * 0.018)
+    NSColor(calibratedRed: 0.18, green: 0.83, blue: 0.66, alpha: 0.45).setStroke()
+    orbitPath.stroke()
+    cg.restoreGState()
+
+    // 4. Levitating Dual-Facet Solar Delta Prism (Left warm coral-orange wing, Right bright amber-gold wing)
+    let apex = NSPoint(x: w * 0.50, y: w * 0.755)
+    let leftTip = NSPoint(x: w * 0.255, y: w * 0.265)
+    let rightTip = NSPoint(x: w * 0.745, y: w * 0.265)
+    let innerTop = NSPoint(x: w * 0.50, y: w * 0.545)
+    let leftInner = NSPoint(x: w * 0.395, y: w * 0.345)
+    let rightInner = NSPoint(x: w * 0.605, y: w * 0.345)
+
+    // Left facet
+    let leftWing = NSBezierPath()
+    leftWing.move(to: apex)
+    leftWing.line(to: leftTip)
+    leftWing.line(to: leftInner)
+    leftWing.line(to: innerTop)
+    leftWing.close()
+
+    cg.saveGState()
+    cg.setShadow(offset: CGSize(width: 0, height: -w * 0.018), blur: w * 0.04, color: NSColor(calibratedRed: 1.0, green: 0.38, blue: 0.12, alpha: 0.45).cgColor)
+    let leftGrad = NSGradient(
+        starting: NSColor(calibratedRed: 1.00, green: 0.52, blue: 0.22, alpha: 1.0),
+        ending: NSColor(calibratedRed: 0.94, green: 0.29, blue: 0.18, alpha: 1.0)
+    )!
+    leftGrad.draw(in: leftWing, angle: -65)
+    cg.restoreGState()
+
+    // Right facet (warmer golden highlight for 3D prism bevel)
+    let rightWing = NSBezierPath()
+    rightWing.move(to: apex)
+    rightWing.line(to: innerTop)
+    rightWing.line(to: rightInner)
+    rightWing.line(to: rightTip)
+    rightWing.close()
+
+    let rightGrad = NSGradient(
+        starting: NSColor(calibratedRed: 1.00, green: 0.78, blue: 0.28, alpha: 1.0),
+        ending: NSColor(calibratedRed: 1.00, green: 0.45, blue: 0.18, alpha: 1.0)
+    )!
+    rightGrad.draw(in: rightWing, angle: -115)
+
+    // Floating mint antigravity core diamond beneath the apex
+    let core = NSBezierPath()
+    core.move(to: NSPoint(x: w * 0.50, y: w * 0.465))
+    core.line(to: NSPoint(x: w * 0.565, y: w * 0.370))
+    core.line(to: NSPoint(x: w * 0.50, y: w * 0.305))
+    core.line(to: NSPoint(x: w * 0.435, y: w * 0.370))
+    core.close()
+    let mintGrad = NSGradient(
+        starting: NSColor(calibratedRed: 0.32, green: 0.94, blue: 0.76, alpha: 1.0),
+        ending: NSColor(calibratedRed: 0.12, green: 0.75, blue: 0.62, alpha: 1.0)
+    )!
+    mintGrad.draw(in: core, angle: -90)
+
+    // Orbital spark satellite dot on upper-right ring
+    let dotRadius = w * 0.036
+    let dotRect = NSRect(x: w * 0.735 - dotRadius, y: w * 0.635 - dotRadius, width: dotRadius * 2, height: dotRadius * 2)
+    let dotPath = NSBezierPath(ovalIn: dotRect)
+    NSColor(calibratedRed: 0.36, green: 0.95, blue: 0.78, alpha: 1.0).setFill()
+    dotPath.fill()
+
+    // 5. Crisp subtle inner glass bevel border
+    let bevelPath = NSBezierPath(roundedRect: cardRect.insetBy(dx: max(0.5, w * 0.004), dy: max(0.5, w * 0.004)), xRadius: radius, yRadius: radius)
+    bevelPath.lineWidth = max(1.0, w * 0.012)
+    NSColor.white.withAlphaComponent(0.14).setStroke()
+    bevelPath.stroke()
+
+    cg.restoreGState()
     NSGraphicsContext.restoreGraphicsState()
+
     let data = rep.representation(using: .png, properties: [:])!
     try! data.write(to: URL(fileURLWithPath: "\(iconsetPath)/\(filename)"))
 }

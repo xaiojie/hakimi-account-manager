@@ -96,20 +96,15 @@ public enum AntigravityLauncherService {
     public static func findRunningAntigravityDesktopPIDs() -> (mainPids: [Int32], serverPids: [Int32]) {
         let myUid = geteuid()
         let myPid = getpid()
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-axww", "-o", "uid=,pid=,command="]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-        } catch {
+        guard let result = try? ProcessRunner.run(
+            executable: "/bin/ps",
+            arguments: ["-axww", "-o", "uid=,pid=,command="],
+            timeoutSeconds: 5.0
+        ), !result.timedOut else {
             return ([], [])
         }
 
-        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let output = result.stdoutString
         var mainPids: [Int32] = []
         var serverPids: [Int32] = []
 
@@ -188,21 +183,15 @@ public enum AntigravityLauncherService {
             throw LauncherError.desktopBinaryNotFound(effectivePath)
         }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         var openArgs: [String] = []
-
-        // Inject proxy environment variables cleanly via `open --env`
         for (key, value) in ProxyResolver.desktopEnvironmentPairs(for: proxy) {
             openArgs.append("--env")
             if value.isEmpty {
-                // macOS `open --env VAR` sets an empty/cleared value cleanly
                 openArgs.append(key)
             } else {
                 openArgs.append("\(key)=\(value)")
             }
         }
-
         openArgs.append("-n")
         openArgs.append("-a")
         openArgs.append(appRoot)
@@ -213,22 +202,23 @@ public enum AntigravityLauncherService {
             openArgs.append(contentsOf: electronArgs)
         }
 
-        process.arguments = openArgs
-        let stderrPipe = Pipe()
-        process.standardError = stderrPipe
-        process.standardOutput = Pipe()
-
+        let result: CommandCaptureResult
         do {
-            try process.run()
-            process.waitUntilExit()
+            result = try ProcessRunner.run(
+                executable: "/usr/bin/open",
+                arguments: openArgs,
+                timeoutSeconds: 10.0
+            )
         } catch {
             throw LauncherError.launchFailed(error.localizedDescription)
         }
 
-        if process.terminationStatus != 0 {
-            let err = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit \(process.terminationStatus)"
-            throw LauncherError.launchFailed(err)
+        if result.timedOut {
+            throw LauncherError.launchFailed("调用 macOS open 启动 Antigravity 超时")
+        }
+        if result.exitCode != 0 {
+            let err = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw LauncherError.launchFailed(err.isEmpty ? "exit \(result.exitCode)" : err)
         }
 
         // Wait briefly to confirm Antigravity Desktop process actually appeared
@@ -343,34 +333,29 @@ public enum AntigravityLauncherService {
     }
 
     private static func runAppleScript(_ source: String) throws {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", source]
-        let stderrPipe = Pipe()
-        proc.standardError = stderrPipe
-        proc.standardOutput = Pipe()
-        try proc.run()
-        proc.waitUntilExit()
-        if proc.terminationStatus != 0 {
-            let err = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "osascript exit \(proc.terminationStatus)"
-            throw LauncherError.launchFailed(err)
+        let result = try ProcessRunner.run(
+            executable: "/usr/bin/osascript",
+            arguments: ["-e", source],
+            timeoutSeconds: 10.0
+        )
+        if result.timedOut {
+            throw LauncherError.launchFailed("调用终端超时（请检查辅助功能/自动化权限）")
+        }
+        if result.exitCode != 0 {
+            let err = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw LauncherError.launchFailed(err.isEmpty ? "osascript exit \(result.exitCode)" : err)
         }
     }
 
     private static func launchViaOpenApp(appName: String, args: [String]) throws {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        proc.arguments = ["-a", appName, "--args"] + args
-        let stderrPipe = Pipe()
-        proc.standardError = stderrPipe
-        proc.standardOutput = Pipe()
-        try proc.run()
-        proc.waitUntilExit()
-        if proc.terminationStatus != 0 {
-            let err = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "open \(appName) exit \(proc.terminationStatus)"
-            throw LauncherError.launchFailed(err)
+        let result = try ProcessRunner.run(
+            executable: "/usr/bin/open",
+            arguments: ["-a", appName, "--args"] + args,
+            timeoutSeconds: 10.0
+        )
+        if result.timedOut || result.exitCode != 0 {
+            let err = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw LauncherError.launchFailed(err.isEmpty ? "open \(appName) exit \(result.exitCode)" : err)
         }
     }
 }

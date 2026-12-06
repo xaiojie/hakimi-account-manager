@@ -3,7 +3,7 @@ import AppKit
 import SwiftUI
 
 /// Client Switch & Launch modal for Antigravity Desktop and Antigravity CLI (`agy`) — NO IDE.
-/// Displays any switch/launch error directly inline inside the sheet so failures are never hidden.
+/// 100% unified StudioTheme styling with visible inline error banner.
 struct SwitchLaunchSheet: View {
     @Bindable var viewModel: AppViewModel
     let account: AntigravityAccount
@@ -38,26 +38,11 @@ struct SwitchLaunchSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            // Header
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(StudioTheme.solarGradient)
-                        .frame(width: 28, height: 28)
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 13, weight: .black))
-                        .foregroundStyle(.black.opacity(0.9))
-                }
-                Text("切换与启动客户端")
-                    .font(.headline)
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(StudioTheme.inkMuted)
-                }
-                .buttonStyle(.plain)
-            }
+            StudioSheetHeader(
+                icon: "bolt.fill",
+                title: "切换与启动客户端",
+                subtitle: "支持 Antigravity 桌面端与 CLI (agy)"
+            ) { dismiss() }
 
             // Target Account Banner
             HStack(spacing: 8) {
@@ -90,13 +75,13 @@ struct SwitchLaunchSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
 
             // 2-Tab Client Switcher (Antigravity Desktop + Antigravity CLI, NO IDE)
-            HStack(spacing: 6) {
-                clientTabButton(client: .desktop, icon: "macwindow")
-                clientTabButton(client: .cli, icon: "terminal")
-            }
-            .padding(4)
-            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(StudioTheme.hairline))
+            StudioSegmentBar(
+                items: [
+                    (.desktop, LaunchClient.desktop.title, "macwindow"),
+                    (.cli, LaunchClient.cli.title, "terminal")
+                ],
+                selection: $selectedClient
+            )
 
             // Launch Path Section
             VStack(alignment: .leading, spacing: 8) {
@@ -105,26 +90,23 @@ struct SwitchLaunchSheet: View {
                     .foregroundStyle(StudioTheme.inkSecondary)
 
                 HStack(spacing: 8) {
-                    TextField(
-                        selectedClient == .desktop
+                    StudioTextInput(
+                        placeholder: selectedClient == .desktop
                             ? "/Applications/Antigravity.app/Contents/MacOS/Antigravity"
                             : "~/.local/bin/agy",
-                        text: currentPathBinding
+                        text: currentPathBinding,
+                        monospaced: true
                     )
-                    .textFieldStyle(.roundedBorder)
 
-                    Button { browseForExecutable() } label: {
-                        Label("选择", systemImage: "folder")
+                    StudioSecondaryButton(title: "选择", systemImage: "folder", compact: true) {
+                        browseForExecutable()
                     }
-                    .buttonStyle(.bordered)
-
-                    Button { autoDetectCurrentPath() } label: {
-                        Label("自动检测", systemImage: "viewfinder")
+                    StudioSecondaryButton(title: "自动检测", systemImage: "viewfinder", compact: true) {
+                        autoDetectCurrentPath()
                     }
-                    .buttonStyle(.bordered)
-
-                    Button("保存") { savePathsToSettings() }
-                        .buttonStyle(.bordered)
+                    StudioSecondaryButton(title: "保存", compact: true) {
+                        savePathsToSettings()
+                    }
                 }
 
                 HStack(spacing: 10) {
@@ -179,26 +161,23 @@ struct SwitchLaunchSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(StudioTheme.inkSecondary)
                             HStack(spacing: 6) {
-                                TextField("~", text: $cliWorkingDir)
-                                    .textFieldStyle(.roundedBorder)
-                                Button("目录") { browseWorkingDirectory() }
-                                    .buttonStyle(.bordered)
+                                StudioTextInput(placeholder: "~", text: $cliWorkingDir, monospaced: true)
+                                StudioSecondaryButton(title: "目录", compact: true) {
+                                    browseWorkingDirectory()
+                                }
                             }
                         }
                     }
 
-                    Button { copyCLICommand() } label: {
-                        Label("复制带代理的 CLI 启动命令", systemImage: "doc.on.doc")
-                            .font(.caption)
+                    StudioSecondaryButton(title: "复制带代理的 CLI 启动命令", systemImage: "doc.on.doc", compact: true) {
+                        copyCLICommand()
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
-                .padding(10)
-                .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 8))
+                .padding(11)
+                .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
             }
 
-            // Inline Error Banner (never hidden behind sheet!)
             if let err = viewModel.switchError, !err.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -216,12 +195,12 @@ struct SwitchLaunchSheet: View {
 
             Divider().overlay(StudioTheme.hairline)
 
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
-                Button("取消") { dismiss() }
+                StudioSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
 
-                Button {
+                StudioSecondaryButton(title: "仅切号", isDisabled: viewModel.isSwitching) {
                     savePathsToSettings(silent: true)
                     Task {
                         await viewModel.performSwitch(
@@ -230,14 +209,14 @@ struct SwitchLaunchSheet: View {
                             launchAfterSwitch: false
                         )
                     }
-                } label: {
-                    Text("仅切号")
-                        .frame(minWidth: 68)
                 }
-                .buttonStyle(.bordered)
-                .disabled(viewModel.isSwitching)
 
-                Button {
+                StudioPrimaryButton(
+                    title: viewModel.isSwitching ? "正在切号并启动..." : "切换并启动",
+                    systemImage: "play.fill",
+                    isLoading: viewModel.isSwitching,
+                    isDisabled: !isPathConfigured
+                ) {
                     savePathsToSettings(silent: true)
                     Task {
                         await viewModel.performSwitch(
@@ -246,55 +225,13 @@ struct SwitchLaunchSheet: View {
                             launchAfterSwitch: true
                         )
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        if viewModel.isSwitching {
-                            ProgressView().controlSize(.small)
-                            Text("正在切号并启动...")
-                        } else {
-                            Image(systemName: "play.fill").font(.system(size: 11))
-                            Text("切换并启动").fontWeight(.bold)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6.5)
-                    .background(
-                        isPathConfigured ? AnyShapeStyle(StudioTheme.solarGradient) : AnyShapeStyle(StudioTheme.surfaceHover),
-                        in: RoundedRectangle(cornerRadius: 7)
-                    )
-                    .foregroundStyle(isPathConfigured ? .black.opacity(0.9) : StudioTheme.inkMuted)
                 }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isSwitching || !isPathConfigured)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
-        .frame(width: 600)
+        .frame(width: 610)
         .background(StudioTheme.surface)
-    }
-
-    private func clientTabButton(client: LaunchClient, icon: String) -> some View {
-        let active = selectedClient == client
-        return Button {
-            selectedClient = client
-            pathStatusNote = nil
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(client.title)
-                    .font(.system(size: 13, weight: active ? .bold : .medium))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(
-                active ? AnyShapeStyle(StudioTheme.solarGradient) : AnyShapeStyle(Color.clear),
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .foregroundStyle(active ? .black.opacity(0.9) : StudioTheme.inkSecondary)
-        }
-        .buttonStyle(.plain)
     }
 
     private func autoDetectCurrentPath() {

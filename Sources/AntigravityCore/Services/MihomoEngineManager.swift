@@ -118,28 +118,19 @@ public enum MihomoEngineManager {
     }
 
     public static func queryVersion(at binaryPath: String) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: binaryPath)
-        proc.arguments = ["-v"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        proc.standardInput = FileHandle.nullDevice
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            // Format: "Mihomo Meta v1.19.33 darwin arm64 ..."
-            let tokens = out.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            if tokens.count >= 3, tokens[0].lowercased() == "mihomo" {
-                let ver = tokens[2].hasPrefix("v") ? String(tokens[2].dropFirst()) : tokens[2]
-                return ver
-            }
-            return nil
-        } catch {
+        guard let result = try? ProcessRunner.run(
+            executable: binaryPath,
+            arguments: ["-v"],
+            timeoutSeconds: 4.0
+        ), !result.timedOut, result.exitCode == 0 else {
             return nil
         }
+        let tokens = result.stdoutString.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if tokens.count >= 3, tokens[0].lowercased() == "mihomo" {
+            let ver = tokens[2].hasPrefix("v") ? String(tokens[2].dropFirst()) : tokens[2]
+            return ver
+        }
+        return nil
     }
 
     /// Download official Mihomo `.gz` from GitHub and install to managed directory.

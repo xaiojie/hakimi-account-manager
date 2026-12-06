@@ -179,33 +179,24 @@ public enum AntigravityCredentialService {
         let encoded = Data(payloadJSON.utf8).base64EncodedString()
         let value = goKeyringPrefix + encoded
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         // IMPORTANT: Do NOT pass -A or -T; doing so triggers macOS Keychain authorization dialogs on every switch.
-        process.arguments = [
-            "add-generic-password",
-            "-U",
-            "-s", keychainService,
-            "-a", keychainAccount,
-            "-w", value
-        ]
-        let stderrPipe = Pipe()
-        process.standardError = stderrPipe
-        process.standardOutput = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        try process.run()
-
-        let sem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in sem.signal() }
-        if sem.wait(timeout: .now() + 15.0) == .timedOut {
-            process.terminate()
+        let result = try ProcessRunner.run(
+            executable: "/usr/bin/security",
+            arguments: [
+                "add-generic-password",
+                "-U",
+                "-s", keychainService,
+                "-a", keychainAccount,
+                "-w", value
+            ],
+            timeoutSeconds: 15.0
+        )
+        if result.timedOut {
             throw CredentialError.keychainWriteFailed("写入 macOS 钥匙串超时（15s），请确认系统未弹出钥匙串授权阻塞框")
         }
-
-        if process.terminationStatus != 0 {
-            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit \(process.terminationStatus)"
-            throw CredentialError.keychainWriteFailed(errStr)
+        if result.exitCode != 0 {
+            let errStr = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw CredentialError.keychainWriteFailed(errStr.isEmpty ? "exit \(result.exitCode)" : errStr)
         }
     }
 
@@ -268,20 +259,15 @@ public enum AntigravityCredentialService {
 
     private static func stopAntigravityHubs() -> [RunningHub] {
         let myUid = geteuid()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axww", "-o", "uid=,pid=,command="]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
+        guard let result = try? ProcessRunner.run(
+            executable: "/bin/ps",
+            arguments: ["-axww", "-o", "uid=,pid=,command="],
+            timeoutSeconds: 5.0
+        ), !result.timedOut else {
             return []
         }
 
-        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let output = result.stdoutString
         var hubs: [RunningHub] = []
 
         for line in output.split(separator: "\n") {

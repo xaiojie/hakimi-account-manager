@@ -178,3 +178,189 @@ struct WindowPerformanceConfigurator: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
+
+// MARK: - Unified Modal & Control Primitives (Zero System-Blue Clashes)
+
+struct StudioSheetHeader: View {
+    let icon: String
+    let title: String
+    var subtitle: String? = nil
+    var badgeText: String? = nil
+    var onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 11) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(StudioTheme.solarGradient)
+                    .frame(width: 30, height: 30)
+                Image(systemName: icon)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(.black.opacity(0.9))
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(StudioTheme.inkPrimary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            if let badgeText {
+                Text(badgeText)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(StudioTheme.solar.opacity(0.18), in: Capsule())
+                    .foregroundStyle(StudioTheme.amber)
+            }
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(StudioTheme.inkMuted)
+                    .frame(width: 26, height: 26)
+                    .background(StudioTheme.surfaceElevated, in: Circle())
+                    .overlay(Circle().stroke(StudioTheme.hairline))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+struct StudioPrimaryButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var isLoading: Bool = false
+    var isDisabled: Bool = false
+    var compact: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                } else if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: compact ? 10.5 : 11.5, weight: .bold))
+                }
+                Text(title)
+                    .font(.system(size: compact ? 11.5 : 12.5, weight: .bold))
+            }
+            .padding(.horizontal, compact ? 10 : 14)
+            .padding(.vertical, compact ? 5.5 : 7.5)
+            .background(
+                isDisabled ? AnyShapeStyle(StudioTheme.surfaceHover) : AnyShapeStyle(StudioTheme.solarGradient),
+                in: RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
+            )
+            .foregroundStyle(isDisabled ? StudioTheme.inkMuted : .black.opacity(0.9))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled || isLoading)
+    }
+}
+
+struct StudioSecondaryButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var isDisabled: Bool = false
+    var compact: Bool = false
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: compact ? 10.5 : 11.5, weight: .medium))
+                }
+                Text(title)
+                    .font(.system(size: compact ? 11.5 : 12.5, weight: .medium))
+            }
+            .padding(.horizontal, compact ? 9 : 12)
+            .padding(.vertical, compact ? 5.5 : 7.5)
+            .background(
+                hovered ? StudioTheme.surfaceHover : StudioTheme.surfaceElevated,
+                in: RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
+                    .stroke(StudioTheme.hairlineStrong, lineWidth: 1)
+            )
+            .foregroundStyle(isDisabled ? StudioTheme.inkMuted : StudioTheme.inkPrimary)
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .onHover { hovered = $0 }
+    }
+}
+
+struct StudioTextInput: View {
+    let placeholder: String
+    @Binding var text: String
+    var isSecure: Bool = false
+    var monospaced: Bool = false
+
+    var body: some View {
+        Group {
+            if isSecure {
+                SecureField(placeholder, text: $text)
+            } else {
+                TextField(placeholder, text: $text)
+            }
+        }
+        .textFieldStyle(.plain)
+        .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 12.5))
+        .foregroundStyle(StudioTheme.inkPrimary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7.5)
+        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(StudioTheme.hairlineStrong, lineWidth: 1))
+    }
+}
+
+struct StudioSegmentBar<T: Hashable>: View {
+    let items: [(value: T, label: String, icon: String?)]
+    @Binding var selection: T
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(items, id: \.value) { item in
+                let active = selection == item.value
+                Button {
+                    selection = item.value
+                } label: {
+                    HStack(spacing: 5) {
+                        if let icon = item.icon {
+                            Image(systemName: icon)
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(item.label)
+                            .font(.system(size: 12, weight: active ? .bold : .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        active ? AnyShapeStyle(StudioTheme.solarGradient) : AnyShapeStyle(Color.clear),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .foregroundStyle(active ? .black.opacity(0.9) : StudioTheme.inkSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(StudioTheme.hairline))
+    }
+}

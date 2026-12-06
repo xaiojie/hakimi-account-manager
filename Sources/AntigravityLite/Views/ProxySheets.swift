@@ -1,7 +1,7 @@
 import AntigravityCore
 import SwiftUI
 
-// MARK: - Batch Uniform Proxy Assignment Sheet (Mihomo-Aware)
+// MARK: - Batch Uniform Proxy Assignment Sheet (Unified StudioTheme)
 
 struct BatchProxySheet: View {
     @Bindable var viewModel: AppViewModel
@@ -27,97 +27,102 @@ struct BatchProxySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Image(systemName: "network.badge.shield.half.filled")
-                    .font(.title3)
-                    .foregroundStyle(.blue)
-                Text("批量分配统一代理")
-                    .font(.headline)
-                Spacer()
-                Text("已选 \(viewModel.selectedAccountIds.count) 个账号")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.15), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
-            }
+            StudioSheetHeader(
+                icon: "dot.radiowaves.left.and.right",
+                title: "批量分配统一代理",
+                subtitle: "将所选账号统一指向同一个 Mihomo 订阅节点或直连出口",
+                badgeText: "已选 \(viewModel.selectedAccountIds.count) 账号"
+            ) { dismiss() }
 
-            Text("将所选中的全部账号统一指向同一个 Mihomo 订阅节点、直连或自定义出口。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Picker("代理策略", selection: $mode) {
-                ForEach(AccountProxyMode.selectableModes, id: \.self) { m in
-                    Text(m.displayName).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
+            StudioSegmentBar(
+                items: AccountProxyMode.selectableModes.map { ($0, $0.displayName, nil) },
+                selection: $mode
+            )
 
             Group {
                 switch mode {
                 case .followGlobal:
-                    Text("所有选中账号将跟随「代理管理」中设置的全局默认出口。")
+                    Text("所有选中账号将跟随「Mihomo 代理」中设置的全局默认出口。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(10)
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                        .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
 
                 case .direct:
                     Text("所有选中账号在刷新配额、桌面端和 CLI 启动时均强制直连（注入 --no-proxy-server 与 NO_PROXY=*）。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(10)
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                        .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
 
                 case .mihomoNode:
                     if viewModel.settings.mihomoSources.isEmpty {
                         HStack {
                             Text("尚未添加任何 Mihomo 订阅源")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(StudioTheme.inkSecondary)
                             Spacer()
-                            Button("前往代理管理") {
+                            StudioPrimaryButton(title: "前往 Mihomo 代理", compact: true) {
                                 dismiss()
                                 viewModel.activeSection = .proxy
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
-                        .padding(10)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .padding(12)
+                        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
                     } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Picker("订阅源", selection: $selectedSourceId) {
-                                ForEach(viewModel.settings.mihomoSources) { src in
-                                    Text("\(src.name) (\(src.leafNodes.count) 节点)").tag(Optional(src.id))
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("订阅源")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(StudioTheme.inkSecondary)
+                                Picker("", selection: $selectedSourceId) {
+                                    ForEach(viewModel.settings.mihomoSources) { src in
+                                        Text("\(src.name) (\(src.leafNodes.count) 节点)").tag(Optional(src.id))
+                                    }
+                                }
+                                .labelsHidden()
+                                .onChange(of: selectedSourceId) { _, _ in
+                                    selectedNodeName = selectedSource?.nodes.first?.name ?? ""
                                 }
                             }
-                            .onChange(of: selectedSourceId) { _, _ in
-                                selectedNodeName = selectedSource?.leafNodes.first?.name ?? ""
-                            }
 
-                            TextField("搜索节点名称...", text: $nodeSearch)
-                                .textFieldStyle(.roundedBorder)
+                            StudioTextInput(placeholder: "过滤节点或策略组名称...", text: $nodeSearch)
 
-                            Picker("统一节点", selection: $selectedNodeName) {
-                                ForEach(filteredNodes) { node in
-                                    let delayStr = node.delayMs.map { $0 > 0 ? " (\($0) ms)" : " (超时)" } ?? ""
-                                    Text("[\(node.protocolType.uppercased())] \(node.name)\(delayStr)")
-                                        .tag(node.name)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("统一出口节点")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(StudioTheme.inkSecondary)
+                                Picker("", selection: $selectedNodeName) {
+                                    ForEach(filteredNodes) { node in
+                                        let delayStr = node.delayMs.map { $0 > 0 ? " (\($0) ms)" : " (超时)" } ?? ""
+                                        let tag = node.isGroup ? "分组" : node.protocolType.uppercased()
+                                        Text("[\(tag)] \(node.name)\(delayStr)")
+                                            .tag(node.name)
+                                    }
                                 }
+                                .labelsHidden()
                             }
                         }
+                        .padding(12)
+                        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
                     }
 
                 case .custom, .preset:
                     VStack(alignment: .leading, spacing: 6) {
                         Text("统一代理地址（支持 http://、https://、socks5://）")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891", text: $customURL)
-                            .textFieldStyle(.roundedBorder)
+                            .foregroundStyle(StudioTheme.inkSecondary)
+                        StudioTextInput(
+                            placeholder: "例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891",
+                            text: $customURL,
+                            monospaced: true
+                        )
                     }
                 }
             }
@@ -125,29 +130,29 @@ struct BatchProxySheet: View {
             if let error = validationError {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StudioTheme.coral)
             }
 
-            Divider()
+            Divider().overlay(StudioTheme.hairline)
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                StudioSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("应用到所选账号") {
+                StudioPrimaryButton(title: "应用到所选账号", systemImage: "checkmark") {
                     applyBatch()
                 }
-                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
-        .frame(width: 500)
+        .frame(width: 510)
+        .background(StudioTheme.surface)
         .onAppear {
             if let first = viewModel.settings.mihomoSources.first {
                 mode = .mihomoNode
                 selectedSourceId = first.id
-                selectedNodeName = first.leafNodes.first?.name ?? ""
+                selectedNodeName = first.nodes.first?.name ?? ""
             } else {
                 mode = .followGlobal
             }
@@ -181,7 +186,7 @@ struct BatchProxySheet: View {
     }
 }
 
-// MARK: - Single Account Edit Sheet (Notes, Tags, Mihomo Node / Proxy)
+// MARK: - Single Account Edit Sheet (Unified StudioTheme)
 
 struct AccountEditSheet: View {
     @Bindable var viewModel: AppViewModel
@@ -207,7 +212,7 @@ struct AccountEditSheet: View {
         let defaultSource = account.proxyConfig.mihomoSourceId ?? viewModel.settings.mihomoSources.first?.id
         _selectedSourceId = State(initialValue: defaultSource)
         let defaultNode = account.proxyConfig.mihomoNodeName
-            ?? viewModel.settings.mihomoSources.first(where: { $0.id == defaultSource })?.leafNodes.first?.name
+            ?? viewModel.settings.mihomoSources.first(where: { $0.id == defaultSource })?.nodes.first?.name
             ?? ""
         _selectedNodeName = State(initialValue: defaultNode)
         _customProxyURL = State(initialValue: account.proxyConfig.customURL ?? "")
@@ -226,92 +231,95 @@ struct AccountEditSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("编辑账号")
-                    .font(.headline)
-                Spacer()
-                Text(account.email)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            StudioSheetHeader(
+                icon: "slider.horizontal.3",
+                title: "编辑账号与代理",
+                subtitle: account.email
+            ) { dismiss() }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("备注")
-                    .font(.subheadline.weight(.medium))
-                TextField("例如：大号 · 爬爬 / 自1 · Jay 01", text: $notes)
-                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(StudioTheme.inkSecondary)
+                StudioTextInput(placeholder: "例如：大号 · 爬爬 / 自1 · Jay 01", text: $notes)
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("标签（用逗号分隔）")
-                    .font(.subheadline.weight(.medium))
-                TextField("例如：主力, Pro, 美西", text: $tagsText)
-                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(StudioTheme.inkSecondary)
+                StudioTextInput(placeholder: "例如：主力, Pro, 美西", text: $tagsText)
             }
 
-            Divider()
+            Divider().overlay(StudioTheme.hairline)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("账号专属代理")
-                    .font(.subheadline.weight(.medium))
-                Picker("模式", selection: $proxyMode) {
-                    ForEach(AccountProxyMode.selectableModes, id: \.self) { m in
-                        Text(m.displayName).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("账号专属出口代理")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(StudioTheme.inkSecondary)
+
+                StudioSegmentBar(
+                    items: AccountProxyMode.selectableModes.map { ($0, $0.displayName, nil) },
+                    selection: $proxyMode
+                )
 
                 if proxyMode == .mihomoNode {
                     if viewModel.settings.mihomoSources.isEmpty {
-                        Text("暂无 Mihomo 订阅源，请先在顶部「代理管理」中添加或导入订阅。")
+                        Text("暂无 Mihomo 订阅源，请先在顶部「Mihomo 代理」中添加或导入订阅。")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(StudioTheme.amber)
                     } else {
-                        Picker("订阅源", selection: $selectedSourceId) {
-                            ForEach(viewModel.settings.mihomoSources) { src in
-                                Text("\(src.name) (\(src.leafNodes.count))").tag(Optional(src.id))
+                        VStack(alignment: .leading, spacing: 8) {
+                            Picker("订阅源", selection: $selectedSourceId) {
+                                ForEach(viewModel.settings.mihomoSources) { src in
+                                    Text("\(src.name) (\(src.leafNodes.count))").tag(Optional(src.id))
+                                }
+                            }
+                            .onChange(of: selectedSourceId) { _, _ in
+                                selectedNodeName = selectedSource?.nodes.first?.name ?? ""
+                            }
+
+                            StudioTextInput(placeholder: "过滤节点名称...", text: $nodeSearch)
+
+                            Picker("出口节点", selection: $selectedNodeName) {
+                                ForEach(filteredNodes) { node in
+                                    let delayStr = node.delayMs.map { $0 > 0 ? " (\($0) ms)" : " (超时)" } ?? ""
+                                    let tag = node.isGroup ? "分组" : node.protocolType.uppercased()
+                                    Text("[\(tag)] \(node.name)\(delayStr)")
+                                        .tag(node.name)
+                                }
                             }
                         }
-                        .onChange(of: selectedSourceId) { _, _ in
-                            selectedNodeName = selectedSource?.leafNodes.first?.name ?? ""
-                        }
-
-                        TextField("搜索节点...", text: $nodeSearch)
-                            .textFieldStyle(.roundedBorder)
-
-                        Picker("出口节点", selection: $selectedNodeName) {
-                            ForEach(filteredNodes) { node in
-                                let delayStr = node.delayMs.map { $0 > 0 ? " (\($0) ms)" : " (超时)" } ?? ""
-                                Text("[\(node.protocolType.uppercased())] \(node.name)\(delayStr)")
-                                    .tag(node.name)
-                            }
-                        }
+                        .padding(10)
+                        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
                     }
                 } else if proxyMode == .custom {
-                    TextField("http://127.0.0.1:7890", text: $customProxyURL)
-                        .textFieldStyle(.roundedBorder)
+                    StudioTextInput(placeholder: "http://127.0.0.1:7890", text: $customProxyURL, monospaced: true)
                 }
             }
 
             if let errorMessage {
                 Text(errorMessage)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StudioTheme.coral)
             }
+
+            Divider().overlay(StudioTheme.hairline)
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                StudioSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("保存") {
+                StudioPrimaryButton(title: "保存修改", systemImage: "checkmark") {
                     save()
                 }
-                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
-        .frame(width: 480)
+        .frame(width: 500)
+        .background(StudioTheme.surface)
     }
 
     private func save() {
