@@ -186,8 +186,8 @@ public enum ProxyResolver {
                 ("HTTP_PROXY", cliURL),
                 ("HTTPS_PROXY", cliURL),
                 ("ALL_PROXY", cliURL),
-                ("no_proxy", "127.0.0.1,localhost,::1"),
-                ("NO_PROXY", "127.0.0.1,localhost,::1")
+                ("no_proxy", "127.0.0.1,127.0.0.0/8,localhost,::1,::1/128"),
+                ("NO_PROXY", "127.0.0.1,127.0.0.0/8,localhost,::1,::1/128")
             ]
         }
     }
@@ -224,8 +224,8 @@ public enum ProxyResolver {
                     ("HTTP_PROXY", socks),
                     ("HTTPS_PROXY", http),
                     ("ALL_PROXY", socks),
-                    ("no_proxy", "localhost,127.0.0.1,::1"),
-                    ("NO_PROXY", "localhost,127.0.0.1,::1")
+                    ("no_proxy", "127.0.0.1,127.0.0.0/8,localhost,::1,::1/128"),
+                    ("NO_PROXY", "127.0.0.1,127.0.0.0/8,localhost,::1,::1/128")
                 ]
             }
             return environmentPairs(for: proxy)

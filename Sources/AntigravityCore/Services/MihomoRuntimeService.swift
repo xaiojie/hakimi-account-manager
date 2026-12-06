@@ -11,7 +11,7 @@ public enum MihomoRuntimeError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .engineMissing:
-            return "未安装 Mihomo 代理内核，请先在「代理管理」中安装或导入内核"
+            return "未安装 Mihomo 代理内核，请先在「Mihomo 代理」中安装或导入内核"
         case .portAllocationFailed:
             return "无法分配本地空闲端口"
         case .startupFailed(let msg):
@@ -24,8 +24,11 @@ public enum MihomoRuntimeError: LocalizedError {
     }
 }
 
-/// Manages live Mihomo processes, per-node local mixed-port listeners, config sanitization,
-/// node inspection, and native Mihomo REST delay testing.
+/// Manages isolated Mihomo tunnels with STABLE deterministic local ports per (sourceId, nodeName).
+/// - Each bound (sourceId, nodeName) gets its own dedicated Mihomo process + stable `mixed-port`,
+///   so testing delays or switching another account NEVER restarts or breaks an already-launched Antigravity window!
+/// - Uses `AGY_EXIT` select group + `MATCH,AGY_EXIT` (matching Cockpit Tools' `mixed-port` routing) for JSON configs,
+///   and dedicated `listeners` for raw YAML configs.
 public final class MihomoRuntimeService: @unchecked Sendable {
     public static let shared = MihomoRuntimeService()
 
@@ -37,36 +40,36 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         "selector", "urltest", "fallback", "loadbalance", "relay"
     ]
 
-    private final class RunningDaemon {
+    private struct TunnelKey: Hashable {
         let sourceId: UUID
+        let nodeName: String
+    }
+
+    private final class RunningDaemon {
         let configHash: Int
         let process: Process
         let runtimeDir: URL
         let controllerPort: UInt16
         let secret: String
-        let nodePorts: [String: UInt16] // nodeName -> local 127.0.0.1 mixed port
+        let proxyPort: UInt16?
 
         init(
-            sourceId: UUID,
             configHash: Int,
             process: Process,
             runtimeDir: URL,
             controllerPort: UInt16,
             secret: String,
-            nodePorts: [String: UInt16]
+            proxyPort: UInt16?
         ) {
-            self.sourceId = sourceId
             self.configHash = configHash
             self.process = process
             self.runtimeDir = runtimeDir
             self.controllerPort = controllerPort
             self.secret = secret
-            self.nodePorts = nodePorts
+            self.proxyPort = proxyPort
         }
 
-        var isAlive: Bool {
-            process.isRunning
-        }
+        var isAlive: Bool { process.isRunning }
 
         func terminate() {
             if process.isRunning {
@@ -84,7 +87,10 @@ public final class MihomoRuntimeService: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var daemons: [UUID: RunningDaemon] = [:]
+    /// Dedicated long-lived tunnels keyed by (sourceId, nodeName) — NEVER touched by delay tests.
+    private var tunnels: [TunnelKey: RunningDaemon] = [:]
+    /// Separate lightweight controller daemons solely for delay testing / inspection.
+    private var controllers: [UUID: RunningDaemon] = [:]
 
     public init() {}
 
@@ -92,12 +98,13 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         shutdownAll()
     }
 
-    /// Gracefully stop all running Mihomo daemons (called on app quit).
+    /// Gracefully stop all running Mihomo daemons (called on app quit / SIGTERM).
     public func shutdownAll() {
         let all: [RunningDaemon] = lock.withLock {
-            let values = Array(daemons.values)
-            daemons.removeAll()
-            return values
+            let list = Array(tunnels.values) + Array(controllers.values)
+            tunnels.removeAll()
+            controllers.removeAll()
+            return list
         }
         for daemon in all {
             daemon.terminate()
@@ -105,15 +112,45 @@ public final class MihomoRuntimeService: @unchecked Sendable {
     }
 
     public func stopSource(_ sourceId: UUID) {
-        let daemon: RunningDaemon? = lock.withLock {
-            daemons.removeValue(forKey: sourceId)
+        let doomed: [RunningDaemon] = lock.withLock {
+            var list: [RunningDaemon] = []
+            for key in Array(tunnels.keys) where key.sourceId == sourceId {
+                if let d = tunnels.removeValue(forKey: key) {
+                    list.append(d)
+                }
+            }
+            if let c = controllers.removeValue(forKey: sourceId) {
+                list.append(c)
+            }
+            return list
         }
-        daemon?.terminate()
+        for d in doomed {
+            d.terminate()
+        }
     }
 
-    // MARK: - Config Sanitization (YAML & JSON)
+    /// Returns the currently live local port for a given (sourceId, nodeName), if running.
+    public func activeTunnelPort(sourceId: UUID, nodeName: String) -> UInt16? {
+        lock.withLock {
+            let key = TunnelKey(sourceId: sourceId, nodeName: nodeName)
+            guard let daemon = tunnels[key], daemon.isAlive else { return nil }
+            return daemon.proxyPort
+        }
+    }
 
-    /// Strips host-conflicting top-level keys from raw Clash/Mihomo YAML and prepends safe isolated runtime settings.
+    /// Deterministic preferred port in 43200...48999 for a (sourceId, nodeName) pair so
+    /// restarting Antigravity Lite automatically re-binds the exact same port for running Antigravity windows.
+    public static func preferredPort(sourceId: UUID, nodeName: String) -> UInt16 {
+        var hash: UInt64 = 14695981039346656037
+        for byte in (sourceId.uuidString + "::" + nodeName).utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return UInt16(43200 + (hash % 5800))
+    }
+
+    // MARK: - Config Builder (YAML & JSON)
+
     public static func buildRuntimeConfig(
         rawConfigText: String,
         isJSON: Bool,
@@ -146,23 +183,38 @@ public final class MihomoRuntimeService: @unchecked Sendable {
             jsonObj["tun"] = ["enable": false]
             jsonObj["sniffer"] = ["enable": false]
             jsonObj["dns"] = ["enable": false]
-            jsonObj["rules"] = ["MATCH,DIRECT"]
-            if !nodeListeners.isEmpty {
-                jsonObj["listeners"] = nodeListeners.enumerated().map { idx, item in
-                    [
-                        "name": "in-\(idx)-\(item.port)",
-                        "type": "mixed",
-                        "port": Int(item.port),
-                        "listen": "127.0.0.1",
-                        "proxy": item.nodeName
-                    ] as [String: Any]
+
+            if let single = nodeListeners.first, nodeListeners.count == 1 {
+                // Exact Cockpit Tools pattern: native `mixed-port` + dedicated `AGY_EXIT` select group + `MATCH,AGY_EXIT`.
+                // Guarantees 100% of HTTP CONNECT, SOCKS5, TCP, and UDP traffic routes through the chosen node!
+                let exitGroupName = uniqueExitGroupName(in: jsonObj)
+                var groups = (jsonObj["proxy-groups"] as? [[String: Any]]) ?? []
+                groups.append([
+                    "name": exitGroupName,
+                    "type": "select",
+                    "proxies": [single.nodeName]
+                ])
+                jsonObj["proxy-groups"] = groups
+                jsonObj["mixed-port"] = Int(single.port)
+                jsonObj["rules"] = ["MATCH,\(exitGroupName)"]
+            } else {
+                jsonObj["rules"] = ["MATCH,DIRECT"]
+                if !nodeListeners.isEmpty {
+                    jsonObj["listeners"] = nodeListeners.enumerated().map { idx, item in
+                        [
+                            "name": "in-\(idx)-\(item.port)",
+                            "type": "mixed",
+                            "port": Int(item.port),
+                            "listen": "127.0.0.1",
+                            "proxy": item.nodeName
+                        ] as [String: Any]
+                    }
                 }
             }
             return try JSONSerialization.data(withJSONObject: jsonObj)
         }
 
-        // Clash/Mihomo YAML path: strip only conflicting top-level blocks while preserving
-        // `proxies:`, `proxy-groups:`, `proxy-providers:`, YAML anchors, reality/tls options byte-for-byte.
+        // Clash/Mihomo YAML path: strip conflicting top-level blocks while preserving proxies/groups/anchors byte-for-byte.
         let cleanedYAML = stripConflictingTopLevelYAMLKeys(rawConfigText)
         var headerLines: [String] = [
             "allow-lan: false",
@@ -199,6 +251,24 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         }
         let combined = headerLines.joined(separator: "\n") + "\n" + cleanedYAML + "\n"
         return Data(combined.utf8)
+    }
+
+    private static func uniqueExitGroupName(in jsonObj: [String: Any]) -> String {
+        var existingNames = Set<String>()
+        for key in ["proxies", "proxy-groups"] {
+            if let list = jsonObj[key] as? [[String: Any]] {
+                for item in list {
+                    if let name = item["name"] as? String {
+                        existingNames.insert(name)
+                    }
+                }
+            }
+        }
+        var candidate = "AGY_EXIT"
+        while existingNames.contains(candidate) {
+            candidate.append("_")
+        }
+        return candidate
     }
 
     public static func stripConflictingTopLevelYAMLKeys(_ yaml: String) -> String {
@@ -250,8 +320,6 @@ public final class MihomoRuntimeService: @unchecked Sendable {
 
     // MARK: - Inspect Subscription via Native Mihomo
 
-    /// Launches a short-lived Mihomo process with the given config and queries `/proxies`
-    /// to get the authoritative list of nodes & proxy groups parsed by Mihomo itself.
     public func inspectNodes(
         rawConfigText: String,
         isJSON: Bool,
@@ -260,7 +328,7 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         guard FileManager.default.isExecutableFile(atPath: binaryPath) else {
             throw MihomoRuntimeError.engineMissing
         }
-        let ctrlPort = try allocateFreeLoopbackPort()
+        let ctrlPort = try allocateFreeLoopbackPort(preferred: nil)
         let secret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let configData = try Self.buildRuntimeConfig(
             rawConfigText: rawConfigText,
@@ -271,13 +339,12 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         )
 
         let daemon = try await startDaemon(
-            sourceId: UUID(),
             configHash: 0,
             binaryPath: binaryPath,
             configData: configData,
             controllerPort: ctrlPort,
             secret: secret,
-            nodePorts: [:]
+            proxyPort: nil
         )
         defer { daemon.terminate() }
 
@@ -295,13 +362,12 @@ public final class MihomoRuntimeService: @unchecked Sendable {
             return []
         }
 
-        // Preserve order from GLOBAL.all if Mihomo provides it
         let globalOrder: [String] = (proxiesMap["GLOBAL"]?["all"] as? [String]) ?? []
         let orderIndex = Dictionary(uniqueKeysWithValues: globalOrder.enumerated().map { ($1, $0) })
 
         var nodes: [MihomoNode] = []
         for (name, detail) in proxiesMap {
-            if name == "GLOBAL" || name == "DIRECT" || name == "REJECT" || name == "REJECT-DROP" || name == "PASS" || name == "COMPATIBLE" {
+            if name == "GLOBAL" || name == "DIRECT" || name == "REJECT" || name == "REJECT-DROP" || name == "PASS" || name == "COMPATIBLE" || name.hasPrefix("AGY_EXIT") {
                 continue
             }
             let typeRaw = (detail["type"] as? String) ?? "unknown"
@@ -315,7 +381,7 @@ public final class MihomoRuntimeService: @unchecked Sendable {
 
         nodes.sort { lhs, rhs in
             if lhs.isGroup != rhs.isGroup {
-                return !lhs.isGroup // show leaf nodes first, then groups
+                return !lhs.isGroup
             }
             let li = orderIndex[lhs.name] ?? Int.max
             let ri = orderIndex[rhs.name] ?? Int.max
@@ -325,10 +391,10 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         return nodes
     }
 
-    // MARK: - Ensure Live Local Proxy URL for a Bound Node
+    // MARK: - Ensure Stable Dedicated Local Proxy Tunnel for a Bound Node
 
-    /// Ensures a live Mihomo daemon is running for `source` with a local mixed-port listener bound to `nodeName`,
-    /// returning `http://127.0.0.1:<port>` (which supports both HTTP CONNECT and SOCKS5 on the same port).
+    /// Starts (or reuses) a dedicated Mihomo tunnel on a stable local port for `(source.id, nodeName)`.
+    /// NEVER disturbed by delay tests or other nodes!
     public func ensureLocalProxyURL(
         source: MihomoProxySource,
         nodeName: String,
@@ -337,74 +403,62 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         guard FileManager.default.isExecutableFile(atPath: binaryPath) else {
             throw MihomoRuntimeError.engineMissing
         }
+        let key = TunnelKey(sourceId: source.id, nodeName: nodeName)
         let configHash = source.rawConfigText.hashValue
 
-        // Fast path: already running with a listener for this exact nodeName & config
-        let existing: (alive: Bool, port: UInt16?, existingNodes: [String: UInt16]) = lock.withLock {
-            guard let daemon = daemons[source.id], daemon.isAlive, daemon.configHash == configHash else {
-                return (false, nil, [:])
+        // Fast path: dedicated tunnel for this exact (source, node) is already running!
+        let existingPort: UInt16? = lock.withLock {
+            guard let daemon = tunnels[key], daemon.isAlive, daemon.configHash == configHash else {
+                return nil
             }
-            return (true, daemon.nodePorts[nodeName], daemon.nodePorts)
+            return daemon.proxyPort
         }
-        if existing.alive, let port = existing.port {
-            return "http://127.0.0.1:\(port)"
-        }
-
-        // Preserve any already-allocated node names for this source so concurrent accounts share one Mihomo process
-        var neededNodes = Set(existing.existingNodes.keys)
-        neededNodes.insert(nodeName)
-
-        var listeners: [(nodeName: String, port: UInt16)] = []
-        var portMap: [String: UInt16] = [:]
-        for name in neededNodes.sorted() {
-            let port = try allocateFreeLoopbackPort()
-            listeners.append((name, port))
-            portMap[name] = port
+        if let existingPort {
+            return "http://127.0.0.1:\(existingPort)"
         }
 
-        let ctrlPort = try allocateFreeLoopbackPort()
+        // Try deterministic preferred port first so restarting Antigravity Lite keeps the exact same port
+        let preferred = Self.preferredPort(sourceId: source.id, nodeName: nodeName)
+        let proxyPort = try allocateFreeLoopbackPort(preferred: preferred)
+        let ctrlPort = try allocateFreeLoopbackPort(preferred: nil)
         let secret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+
         let configData = try Self.buildRuntimeConfig(
             rawConfigText: source.rawConfigText,
             isJSON: source.configIsJSON,
             controllerPort: ctrlPort,
             secret: secret,
-            nodeListeners: listeners
+            nodeListeners: [(nodeName: nodeName, port: proxyPort)]
         )
 
         let newDaemon = try await startDaemon(
-            sourceId: source.id,
             configHash: configHash,
             binaryPath: binaryPath,
             configData: configData,
             controllerPort: ctrlPort,
             secret: secret,
-            nodePorts: portMap
+            proxyPort: proxyPort
         )
 
         let oldDaemon: RunningDaemon? = lock.withLock {
-            let prev = daemons[source.id]
-            daemons[source.id] = newDaemon
+            let prev = tunnels[key]
+            tunnels[key] = newDaemon
             return prev
         }
         oldDaemon?.terminate()
 
-        guard let assignedPort = portMap[nodeName] else {
-            throw MihomoRuntimeError.nodeNotFound(nodeName)
-        }
-        return "http://127.0.0.1:\(assignedPort)"
+        return "http://127.0.0.1:\(proxyPort)"
     }
 
-    // MARK: - Native Mihomo Delay Test
+    // MARK: - Native Mihomo Delay Test (Isolated from Active Tunnels!)
 
-    /// Measures real end-to-end delay through Mihomo's controller `/proxies/{name}/delay`.
     public func testNodeDelay(
         source: MihomoProxySource,
         nodeName: String,
         binaryPath: String,
         timeoutMs: Int = 5000
     ) async throws -> Int {
-        let controller = try await ensureControllerRunning(source: source, binaryPath: binaryPath)
+        let controller = try await ensureDelayControllerRunning(source: source, binaryPath: binaryPath)
         let encodedName = nodeName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? nodeName
         let encodedURL = Self.defaultDelayTestURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? Self.defaultDelayTestURL
         let path = "/proxies/\(encodedName)/delay?url=\(encodedURL)&timeout=\(timeoutMs)"
@@ -421,13 +475,13 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         throw MihomoRuntimeError.controllerRequestFailed(message)
     }
 
-    private func ensureControllerRunning(
+    private func ensureDelayControllerRunning(
         source: MihomoProxySource,
         binaryPath: String
     ) async throws -> (port: UInt16, secret: String) {
         let configHash = source.rawConfigText.hashValue
         let existing: (port: UInt16, secret: String)? = lock.withLock {
-            guard let daemon = daemons[source.id], daemon.isAlive, daemon.configHash == configHash else {
+            guard let daemon = controllers[source.id], daemon.isAlive, daemon.configHash == configHash else {
                 return nil
             }
             return (daemon.controllerPort, daemon.secret)
@@ -436,7 +490,7 @@ public final class MihomoRuntimeService: @unchecked Sendable {
             return existing
         }
 
-        let ctrlPort = try allocateFreeLoopbackPort()
+        let ctrlPort = try allocateFreeLoopbackPort(preferred: nil)
         let secret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let configData = try Self.buildRuntimeConfig(
             rawConfigText: source.rawConfigText,
@@ -446,17 +500,16 @@ public final class MihomoRuntimeService: @unchecked Sendable {
             nodeListeners: []
         )
         let daemon = try await startDaemon(
-            sourceId: source.id,
             configHash: configHash,
             binaryPath: binaryPath,
             configData: configData,
             controllerPort: ctrlPort,
             secret: secret,
-            nodePorts: [:]
+            proxyPort: nil
         )
         let oldDaemon: RunningDaemon? = lock.withLock {
-            let prev = daemons[source.id]
-            daemons[source.id] = daemon
+            let prev = controllers[source.id]
+            controllers[source.id] = daemon
             return prev
         }
         oldDaemon?.terminate()
@@ -466,13 +519,12 @@ public final class MihomoRuntimeService: @unchecked Sendable {
     // MARK: - Process Spawn & Controller HTTP
 
     private func startDaemon(
-        sourceId: UUID,
         configHash: Int,
         binaryPath: String,
         configData: Data,
         controllerPort: UInt16,
         secret: String,
-        nodePorts: [String: UInt16]
+        proxyPort: UInt16?
     ) async throws -> RunningDaemon {
         let fm = FileManager.default
         let runtimeDir = fm.temporaryDirectory
@@ -515,21 +567,19 @@ public final class MihomoRuntimeService: @unchecked Sendable {
             throw MihomoRuntimeError.startupFailed(error.localizedDescription)
         }
 
-        // Write config via stdin and close stdin so Mihomo reads EOF and starts immediately
         stdinPipe.fileHandleForWriting.write(configData)
         try? stdinPipe.fileHandleForWriting.close()
 
         let daemon = RunningDaemon(
-            sourceId: sourceId,
             configHash: configHash,
             process: proc,
             runtimeDir: runtimeDir,
             controllerPort: controllerPort,
             secret: secret,
-            nodePorts: nodePorts
+            proxyPort: proxyPort
         )
 
-        // Poll external-controller `/version` until ready (up to 6s)
+        // Poll external-controller `/version` AND verify proxyPort is accepting TCP connections
         let deadline = Date().addingTimeInterval(6.0)
         while Date() < deadline {
             if !proc.isRunning {
@@ -540,17 +590,41 @@ public final class MihomoRuntimeService: @unchecked Sendable {
                 throw MihomoRuntimeError.startupFailed(errText.isEmpty ? "内核提前退出 (exit \(proc.terminationStatus))" : String(errText.prefix(300)))
             }
             if (try? await controllerGET(port: controllerPort, secret: secret, path: "/version", timeout: 1.0)) != nil {
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-                return daemon
+                if let proxyPort {
+                    if isLoopbackPortAccepting(proxyPort) {
+                        stderrPipe.fileHandleForReading.readabilityHandler = nil
+                        return daemon
+                    }
+                } else {
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    return daemon
+                }
             }
-            try? await Task.sleep(for: .milliseconds(120))
+            try? await Task.sleep(for: .milliseconds(100))
         }
 
         stderrPipe.fileHandleForReading.readabilityHandler = nil
         let errText = String(data: stderrBox.snapshot(), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         daemon.terminate()
-        throw MihomoRuntimeError.startupFailed(errText.isEmpty ? "等待 Mihomo 控制器就绪超时" : String(errText.prefix(300)))
+        throw MihomoRuntimeError.startupFailed(errText.isEmpty ? "等待 Mihomo 代理端口就绪超时" : String(errText.prefix(300)))
+    }
+
+    private func isLoopbackPortAccepting(_ port: UInt16) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let res = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ptr in
+                Darwin.connect(fd, ptr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return res == 0
     }
 
     private func controllerGET(
@@ -567,7 +641,7 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
 
         let config = URLSessionConfiguration.ephemeral
-        config.connectionProxyDictionary = [:] // never proxy localhost controller requests
+        config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout + 1
         let session = URLSession(configuration: config)
@@ -585,8 +659,10 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         return parsed
     }
 
-    /// Allocates an available ephemeral TCP port on 127.0.0.1.
-    private func allocateFreeLoopbackPort() throws -> UInt16 {
+    private func allocateFreeLoopbackPort(preferred: UInt16?) throws -> UInt16 {
+        if let preferred, canBindLoopbackPort(preferred) {
+            return preferred
+        }
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw MihomoRuntimeError.portAllocationFailed }
         defer { Darwin.close(fd) }
@@ -613,6 +689,25 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         }
         guard nameRes == 0 else { throw MihomoRuntimeError.portAllocationFailed }
         return UInt16(bigEndian: boundAddr.sin_port)
+    }
+
+    private func canBindLoopbackPort(_ port: UInt16) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let res = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ptr in
+                Darwin.bind(fd, ptr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return res == 0
     }
 }
 

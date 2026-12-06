@@ -263,5 +263,18 @@ final class AntigravityCoreTests: XCTestCase {
         let parsed = MihomoRuntimeService.parseControllerProxiesResponse(controllerResp)
         XCTAssertEqual(parsed.map(\.name), ["US-01", "JP-01", "Auto"])
         XCTAssertEqual(parsed.filter { !$0.isGroup }.count, 2)
+
+        // Verify JSON profile uses native mixed-port + AGY_EXIT select group + MATCH,AGY_EXIT
+        let jsonConfig = #"{"proxies":[{"name":"US-01","type":"vless","server":"1.2.3.4","port":443}]}"#
+        let built = try MihomoRuntimeService.buildRuntimeConfig(
+            rawConfigText: jsonConfig,
+            isJSON: true,
+            controllerPort: 45200,
+            secret: "s",
+            nodeListeners: [(nodeName: "US-01", port: 45201)]
+        )
+        let builtObj = try JSONSerialization.jsonObject(with: built) as? [String: Any]
+        XCTAssertEqual(builtObj?["mixed-port"] as? Int, 45201)
+        XCTAssertEqual(builtObj?["rules"] as? [String], ["MATCH,AGY_EXIT"])
     }
 }

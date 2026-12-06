@@ -399,6 +399,14 @@ struct MainView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(StudioTheme.mint)
                             .lineLimit(1)
+                        if let port = viewModel.activeTunnelPort(for: account) {
+                            Text("127.0.0.1:\(port)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(StudioTheme.mint.opacity(0.14), in: Capsule())
+                                .foregroundStyle(StudioTheme.mint)
+                        }
                         Text("积分 \(account.quota?.creditsRemaining ?? 0)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(StudioTheme.inkMuted)

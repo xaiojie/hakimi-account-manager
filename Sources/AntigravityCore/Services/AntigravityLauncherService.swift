@@ -171,7 +171,8 @@ public enum AntigravityLauncherService {
         for pid in stubborn.mainPids + stubborn.serverPids {
             kill(pid, SIGKILL)
         }
-        Thread.sleep(forTimeInterval: 0.35)
+        // Let macOS LaunchServices finish unregistering the terminated app before `open --env`
+        Thread.sleep(forTimeInterval: 0.45)
     }
 
     public static func launchDesktop(launchPath: String, proxy: ResolvedProxy) throws {
@@ -183,8 +184,11 @@ public enum AntigravityLauncherService {
             throw LauncherError.desktopBinaryNotFound(effectivePath)
         }
 
+        let envPairs = ProxyResolver.desktopEnvironmentPairs(for: proxy)
+        let electronArgs = ProxyResolver.desktopLaunchArgs(for: proxy)
+
         var openArgs: [String] = []
-        for (key, value) in ProxyResolver.desktopEnvironmentPairs(for: proxy) {
+        for (key, value) in envPairs {
             openArgs.append("--env")
             if value.isEmpty {
                 openArgs.append(key)
@@ -196,7 +200,6 @@ public enum AntigravityLauncherService {
         openArgs.append("-a")
         openArgs.append(appRoot)
 
-        let electronArgs = ProxyResolver.desktopLaunchArgs(for: proxy)
         if !electronArgs.isEmpty {
             openArgs.append("--args")
             openArgs.append(contentsOf: electronArgs)
@@ -213,12 +216,34 @@ public enum AntigravityLauncherService {
             throw LauncherError.launchFailed(error.localizedDescription)
         }
 
-        if result.timedOut {
-            throw LauncherError.launchFailed("调用 macOS open 启动 Antigravity 超时")
-        }
-        if result.exitCode != 0 {
-            let err = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw LauncherError.launchFailed(err.isEmpty ? "exit \(result.exitCode)" : err)
+        let stderrLower = result.stderrString.lowercased()
+        let openRejectedEnv = stderrLower.contains("already running") || stderrLower.contains("could not be set")
+
+        if openRejectedEnv {
+            // Fallback: spawn the macOS bundle executable directly so proxy env vars & args are 100% guaranteed!
+            let innerExe = (appRoot as NSString).appendingPathComponent("Contents/MacOS/Antigravity")
+            let bin = FileManager.default.isExecutableFile(atPath: innerExe) ? innerExe : effectivePath
+            let directProc = Process()
+            directProc.executableURL = URL(fileURLWithPath: bin)
+            directProc.arguments = electronArgs
+            var env = ProcessInfo.processInfo.environment
+            for (k, v) in envPairs {
+                env[k] = v
+            }
+            env.removeValue(forKey: "JETSKI_OAUTH_TOKEN")
+            directProc.environment = env
+            directProc.standardInput = FileHandle.nullDevice
+            directProc.standardOutput = FileHandle.nullDevice
+            directProc.standardError = FileHandle.nullDevice
+            try directProc.run()
+        } else {
+            if result.timedOut {
+                throw LauncherError.launchFailed("调用 macOS open 启动 Antigravity 超时")
+            }
+            if result.exitCode != 0 {
+                let err = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw LauncherError.launchFailed(err.isEmpty ? "exit \(result.exitCode)" : err)
+            }
         }
 
         // Wait briefly to confirm Antigravity Desktop process actually appeared

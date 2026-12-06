@@ -56,6 +56,7 @@ public final class AppViewModel {
     public var isRefreshingAll: Bool = false
     public var isSwitching: Bool = false
     public var switchError: String?
+    public var liveTunnelVersion: Int = 0
     public var toast: ToastMessage?
 
     // Modal Presentation State
@@ -174,6 +175,34 @@ public final class AppViewModel {
             persist()
         }
         scheduleAutoRefreshIfNeeded()
+        prewarmActiveTunnelIfNeeded()
+    }
+
+    public func prewarmActiveTunnelIfNeeded() {
+        guard mihomoStatus.isInstalled else { return }
+        let targetAccount = currentAccount
+        Task {
+            _ = try? await resolveLiveProxy(for: targetAccount)
+            self.liveTunnelVersion &+= 1
+        }
+    }
+
+    public func activeTunnelPort(for account: AntigravityAccount) -> UInt16? {
+        _ = liveTunnelVersion
+        let sourceId: UUID?
+        let nodeName: String?
+        switch account.proxyConfig.mode {
+        case .mihomoNode:
+            sourceId = account.proxyConfig.mihomoSourceId
+            nodeName = account.proxyConfig.mihomoNodeName
+        case .followGlobal:
+            sourceId = settings.globalMihomoSourceId
+            nodeName = settings.globalMihomoNodeName
+        default:
+            return nil
+        }
+        guard let sourceId, let nodeName else { return nil }
+        return MihomoRuntimeService.shared.activeTunnelPort(sourceId: sourceId, nodeName: nodeName)
     }
 
     public func refreshSystemActiveEmail() {
@@ -716,9 +745,17 @@ public final class AppViewModel {
             persist()
             switchError = nil
             switchSheetAccount = nil
+            liveTunnelVersion &+= 1
 
-            let actionLabel = launchAfterSwitch ? "切换并启动 \(client.title)" : "已切换账号（\(client.title)）"
-            showToast("\(actionLabel)：\(workingAccount.email)")
+            let portHint: String
+            if launchAfterSwitch, case .proxyURL(let u) = proxy,
+               let p = URLComponents(string: u)?.port {
+                portHint = " · 代理 127.0.0.1:\(p)"
+            } else {
+                portHint = ""
+            }
+            let actionLabel = launchAfterSwitch ? "已切换并启动 \(client.title)" : "已切换账号（\(client.title)）"
+            showToast("\(actionLabel)：\(workingAccount.email)\(portHint)")
         } catch {
             switchError = error.localizedDescription
             showToast(error.localizedDescription, isError: true)
