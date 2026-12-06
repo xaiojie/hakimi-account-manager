@@ -91,9 +91,14 @@ public enum AntigravityLauncherService {
 
     // MARK: - Reliable POSIX Close for Antigravity Desktop & its Embedded Hub
 
-    /// Finds PIDs of running `Antigravity.app` main process and its embedded `language_server` hub
+    /// Finds PIDs of running `Antigravity.app` main process, embedded `language_server` hub, and helpers
     /// (strictly excluding Antigravity IDE and Antigravity Lite itself).
     public static func findRunningAntigravityDesktopPIDs() -> (mainPids: [Int32], serverPids: [Int32]) {
+        let found = findAllAntigravityDesktopPIDs()
+        return (found.mainPids, found.serverPids)
+    }
+
+    private static func findAllAntigravityDesktopPIDs() -> (mainPids: [Int32], serverPids: [Int32], helperPids: [Int32]) {
         let myUid = geteuid()
         let myPid = getpid()
         guard let result = try? ProcessRunner.run(
@@ -101,12 +106,13 @@ public enum AntigravityLauncherService {
             arguments: ["-axww", "-o", "uid=,pid=,command="],
             timeoutSeconds: 5.0
         ), !result.timedOut else {
-            return ([], [])
+            return ([], [], [])
         }
 
         let output = result.stdoutString
         var mainPids: [Int32] = []
         var serverPids: [Int32] = []
+        var helperPids: [Int32] = []
 
         for line in output.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -128,54 +134,60 @@ public enum AntigravityLauncherService {
                 mainPids.append(pid)
             } else if lower.contains("antigravity.app/contents/resources/bin/language_server") {
                 serverPids.append(pid)
+            } else if lower.contains("antigravity.app/contents/frameworks/antigravity helper") {
+                helperPids.append(pid)
             }
         }
-        return (mainPids, serverPids)
+        return (mainPids, serverPids, helperPids)
     }
 
-    /// Gracefully terminates Antigravity Desktop + embedded language_server hub and waits until all exit.
+    /// Gracefully terminates Antigravity Desktop + embedded language_server hub + helpers,
+    /// and ALWAYS waits for macOS LaunchServices to finish unregistering the terminated app.
     public static func closeRunningAntigravityDesktop(timeoutSeconds: Double = 8.0) {
-        let found = findRunningAntigravityDesktopPIDs()
-        let allPids = found.mainPids + found.serverPids
-        guard !allPids.isEmpty else { return }
+        let initial = findAllAntigravityDesktopPIDs()
+        let hadRunning = !(initial.mainPids.isEmpty && initial.serverPids.isEmpty && initial.helperPids.isEmpty)
+        guard hadRunning else { return }
 
         // 1. SIGTERM main app first so Electron shuts down cleanly
-        for pid in found.mainPids {
+        for pid in initial.mainPids {
             kill(pid, SIGTERM)
         }
         let gracefulDeadline = Date().addingTimeInterval(min(4.0, timeoutSeconds * 0.6))
         while Date() < gracefulDeadline {
-            let remaining = findRunningAntigravityDesktopPIDs()
-            if remaining.mainPids.isEmpty && remaining.serverPids.isEmpty {
+            let remaining = findAllAntigravityDesktopPIDs()
+            if remaining.mainPids.isEmpty && remaining.serverPids.isEmpty && remaining.helperPids.isEmpty {
+                // Always give macOS LaunchServices time to unregister so `open --env` won't drop env vars
+                Thread.sleep(forTimeInterval: 0.55)
                 return
             }
             Thread.sleep(forTimeInterval: 0.15)
         }
 
-        // 2. SIGTERM any leftover language_server or main processes
-        let stillAlive = findRunningAntigravityDesktopPIDs()
-        for pid in stillAlive.mainPids + stillAlive.serverPids {
+        // 2. SIGTERM any leftover language_server, helper, or main processes
+        let stillAlive = findAllAntigravityDesktopPIDs()
+        for pid in stillAlive.mainPids + stillAlive.serverPids + stillAlive.helperPids {
             kill(pid, SIGTERM)
         }
         let secondDeadline = Date().addingTimeInterval(2.0)
         while Date() < secondDeadline {
-            let remaining = findRunningAntigravityDesktopPIDs()
-            if remaining.mainPids.isEmpty && remaining.serverPids.isEmpty {
+            let remaining = findAllAntigravityDesktopPIDs()
+            if remaining.mainPids.isEmpty && remaining.serverPids.isEmpty && remaining.helperPids.isEmpty {
+                Thread.sleep(forTimeInterval: 0.55)
                 return
             }
             Thread.sleep(forTimeInterval: 0.15)
         }
 
-        // 3. SIGKILL stubborn stragglers so new account session never inherits old hub
-        let stubborn = findRunningAntigravityDesktopPIDs()
-        for pid in stubborn.mainPids + stubborn.serverPids {
+        // 3. SIGKILL stubborn stragglers so new account session never inherits old hub or stale env
+        let stubborn = findAllAntigravityDesktopPIDs()
+        for pid in stubborn.mainPids + stubborn.serverPids + stubborn.helperPids {
             kill(pid, SIGKILL)
         }
-        // Let macOS LaunchServices finish unregistering the terminated app before `open --env`
-        Thread.sleep(forTimeInterval: 0.45)
+        Thread.sleep(forTimeInterval: 0.65)
     }
 
-    public static func launchDesktop(launchPath: String, proxy: ResolvedProxy) throws {
+    @discardableResult
+    public static func launchDesktop(launchPath: String, proxy: ResolvedProxy) throws -> Int32? {
         let effectivePath = launchPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (detectDesktopPath() ?? "/Applications/Antigravity.app/Contents/MacOS/Antigravity")
             : launchPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -186,6 +198,17 @@ public enum AntigravityLauncherService {
 
         let envPairs = ProxyResolver.desktopEnvironmentPairs(for: proxy)
         let electronArgs = ProxyResolver.desktopLaunchArgs(for: proxy)
+
+        // Build clean sanitized parent environment for `/usr/bin/open`
+        // (matching Cockpit Tools' `sanitize_macos_gui_launch_env` + stripping any inherited proxy vars)
+        var sanitizedOpenEnv = ProcessInfo.processInfo.environment
+        for key in [
+            "__CFBundleIdentifier", "XPC_SERVICE_NAME", "JETSKI_OAUTH_TOKEN",
+            "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"
+        ] {
+            sanitizedOpenEnv.removeValue(forKey: key)
+        }
 
         var openArgs: [String] = []
         for (key, value) in envPairs {
@@ -210,6 +233,7 @@ public enum AntigravityLauncherService {
             result = try ProcessRunner.run(
                 executable: "/usr/bin/open",
                 arguments: openArgs,
+                environment: sanitizedOpenEnv,
                 timeoutSeconds: 10.0
             )
         } catch {
@@ -220,22 +244,7 @@ public enum AntigravityLauncherService {
         let openRejectedEnv = stderrLower.contains("already running") || stderrLower.contains("could not be set")
 
         if openRejectedEnv {
-            // Fallback: spawn the macOS bundle executable directly so proxy env vars & args are 100% guaranteed!
-            let innerExe = (appRoot as NSString).appendingPathComponent("Contents/MacOS/Antigravity")
-            let bin = FileManager.default.isExecutableFile(atPath: innerExe) ? innerExe : effectivePath
-            let directProc = Process()
-            directProc.executableURL = URL(fileURLWithPath: bin)
-            directProc.arguments = electronArgs
-            var env = ProcessInfo.processInfo.environment
-            for (k, v) in envPairs {
-                env[k] = v
-            }
-            env.removeValue(forKey: "JETSKI_OAUTH_TOKEN")
-            directProc.environment = env
-            directProc.standardInput = FileHandle.nullDevice
-            directProc.standardOutput = FileHandle.nullDevice
-            directProc.standardError = FileHandle.nullDevice
-            try directProc.run()
+            try spawnDesktopDirectly(appRoot: appRoot, fallbackPath: effectivePath, envPairs: envPairs, electronArgs: electronArgs, baseEnv: sanitizedOpenEnv)
         } else {
             if result.timedOut {
                 throw LauncherError.launchFailed("调用 macOS open 启动 Antigravity 超时")
@@ -246,14 +255,74 @@ public enum AntigravityLauncherService {
             }
         }
 
-        // Wait briefly to confirm Antigravity Desktop process actually appeared
+        // Wait for Antigravity Desktop main PID to appear
+        var launchedPid: Int32?
         let deadline = Date().addingTimeInterval(5.0)
         while Date() < deadline {
-            if !findRunningAntigravityDesktopPIDs().mainPids.isEmpty {
-                return
+            if let pid = findRunningAntigravityDesktopPIDs().mainPids.first {
+                launchedPid = pid
+                break
             }
             Thread.sleep(forTimeInterval: 0.15)
         }
+
+        // Post-launch verification: if a proxy URL was requested, confirm the launched process ACTUALLY
+        // received HTTPS_PROXY! If macOS `open --env` silently dropped it, restart cleanly via direct spawn.
+        if let pid = launchedPid, case .proxyURL(let expectedURL) = proxy,
+           let expectedPort = URLComponents(string: expectedURL)?.port {
+            let verified = verifyProcessHasProxyPort(pid: pid, expectedPort: expectedPort)
+            if !verified {
+                closeRunningAntigravityDesktop(timeoutSeconds: 6.0)
+                try spawnDesktopDirectly(appRoot: appRoot, fallbackPath: effectivePath, envPairs: envPairs, electronArgs: electronArgs, baseEnv: sanitizedOpenEnv)
+                let retryDeadline = Date().addingTimeInterval(5.0)
+                while Date() < retryDeadline {
+                    if let newPid = findRunningAntigravityDesktopPIDs().mainPids.first {
+                        launchedPid = newPid
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.15)
+                }
+            }
+        }
+
+        return launchedPid
+    }
+
+    private static func spawnDesktopDirectly(
+        appRoot: String,
+        fallbackPath: String,
+        envPairs: [(String, String)],
+        electronArgs: [String],
+        baseEnv: [String: String]
+    ) throws {
+        let innerExe = (appRoot as NSString).appendingPathComponent("Contents/MacOS/Antigravity")
+        let bin = FileManager.default.isExecutableFile(atPath: innerExe) ? innerExe : fallbackPath
+        let directProc = Process()
+        directProc.executableURL = URL(fileURLWithPath: bin)
+        directProc.arguments = electronArgs
+        var env = baseEnv
+        for (k, v) in envPairs {
+            env[k] = v
+        }
+        directProc.environment = env
+        directProc.standardInput = FileHandle.nullDevice
+        directProc.standardOutput = FileHandle.nullDevice
+        directProc.standardError = FileHandle.nullDevice
+        try directProc.run()
+    }
+
+    private static func verifyProcessHasProxyPort(pid: Int32, expectedPort: Int) -> Bool {
+        guard let res = try? ProcessRunner.run(
+            executable: "/bin/ps",
+            arguments: ["-Eww", "-p", "\(pid)"],
+            timeoutSeconds: 3.0
+        ), !res.timedOut, res.exitCode == 0 else {
+            return true // don't fail-loop if ps cannot inspect
+        }
+        let text = res.stdoutString
+        // Strictly verify HTTPS_PROXY env var (not just --proxy-server argv) so `language_server` is guaranteed to use it
+        return text.contains("HTTPS_PROXY=http://127.0.0.1:\(expectedPort)")
+            || text.contains("https_proxy=http://127.0.0.1:\(expectedPort)")
     }
 
     // MARK: - CLI (`agy`) Command & Terminal Launch
