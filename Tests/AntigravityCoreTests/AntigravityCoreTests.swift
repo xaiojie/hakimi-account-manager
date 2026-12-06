@@ -33,7 +33,7 @@ final class AntigravityCoreTests: XCTestCase {
             ],
             "quota": [
                 "last_updated": 1796500000,
-                "subscription_tier": "PRO",
+                "subscription_tier": "g1-pro-tier",
                 "quota_summary_groups": [
                     [
                         "name": "Gemini",

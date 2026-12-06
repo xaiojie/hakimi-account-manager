@@ -236,15 +236,15 @@ public struct AntigravityAccount: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var effectiveTier: String? {
-        if let tier = subscriptionTier?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !tier.isEmpty, tier.lowercased() != "unknown" {
-            return tier.uppercased()
-        }
-        if let tier = quota?.subscriptionTier?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !tier.isEmpty, tier.lowercased() != "unknown" {
-            return tier.uppercased()
-        }
-        return nil
+        let raw = [subscriptionTier, quota?.subscriptionTier]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && $0.lowercased() != "unknown" }
+        guard let raw else { return nil }
+        let lower = raw.lowercased()
+        if lower.contains("ultra") { return "ULTRA" }
+        if lower.contains("pro") { return "PRO" }
+        if lower.contains("free") { return "FREE" }
+        return raw.uppercased()
     }
 }
 
