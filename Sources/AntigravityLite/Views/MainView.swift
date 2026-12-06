@@ -13,35 +13,30 @@ enum AccountQuickFilter: String, CaseIterable, Identifiable {
 struct MainView: View {
     @Bindable var viewModel: AppViewModel
 
-    @State private var sidebarCollapsed = false
     @State private var quickFilter: AccountQuickFilter = .all
     @State private var cachedBgImage: NSImage?
     @State private var cachedBgPath: String = ""
 
-    private let threeColumns = [
-        GridItem(.flexible(minimum: 260), spacing: 14),
-        GridItem(.flexible(minimum: 260), spacing: 14),
-        GridItem(.flexible(minimum: 260), spacing: 14)
+    private let twoColumns = [
+        GridItem(.flexible(minimum: 420), spacing: 14),
+        GridItem(.flexible(minimum: 420), spacing: 14)
     ]
 
     var body: some View {
         ZStack(alignment: .bottom) {
             backgroundLayer
 
-            HStack(spacing: 0) {
-                sidebarView
+            VStack(spacing: 0) {
+                topFloatingCommandBar
                 Rectangle()
-                    .fill(CockpitTheme.borderSubtle)
-                    .frame(width: 1)
+                    .fill(StudioTheme.hairline)
+                    .frame(height: 1)
 
-                VStack(spacing: 0) {
-                    if viewModel.activeSection == .accounts {
-                        accountsWorkspace
-                    } else {
-                        MihomoProxyManagerView(viewModel: viewModel)
-                    }
+                if viewModel.activeSection == .accounts {
+                    accountsCanvas
+                } else {
+                    MihomoProxyManagerView(viewModel: viewModel)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             if let toast = viewModel.toast {
@@ -50,7 +45,7 @@ struct MainView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .foregroundStyle(CockpitTheme.textPrimary)
+        .foregroundStyle(StudioTheme.inkPrimary)
         .animation(.easeOut(duration: 0.16), value: viewModel.toast?.id)
         .onAppear { reloadBackgroundImageIfNeeded() }
         .onChange(of: viewModel.settings.backgroundImagePath) { _, _ in
@@ -82,31 +77,31 @@ struct MainView: View {
         }
     }
 
-    // MARK: - GPU-Cached Zero-Lag Background
+    // MARK: - Single-Layer GPU-Cached Background
 
     private var backgroundLayer: some View {
         ZStack {
-            CockpitTheme.windowBackground
+            StudioTheme.canvas
 
-            // Subtle static ambient glows (GPU cached as one flat opaque bitmap)
+            // Subtle warm top-right solar glow (distinctive warm carbon aesthetic)
             RadialGradient(
-                colors: [Color(red: 0.08, green: 0.24, blue: 0.56).opacity(0.28), .clear],
-                center: .topLeading,
+                colors: [StudioTheme.solar.opacity(0.08), .clear],
+                center: .topTrailing,
                 startRadius: 20,
-                endRadius: 650
+                endRadius: 560
             )
             RadialGradient(
-                colors: [Color(red: 0.05, green: 0.34, blue: 0.48).opacity(0.18), .clear],
-                center: .bottomTrailing,
+                colors: [StudioTheme.mint.opacity(0.05), .clear],
+                center: .bottomLeading,
                 startRadius: 20,
-                endRadius: 620
+                endRadius: 520
             )
 
             if let bg = cachedBgImage {
                 Image(nsImage: bg)
                     .resizable()
                     .scaledToFill()
-                    .opacity(max(0.05, min(0.75, viewModel.settings.backgroundOpacity)))
+                    .opacity(max(0.05, min(0.65, viewModel.settings.backgroundOpacity)))
             }
         }
         .ignoresSafeArea()
@@ -118,256 +113,532 @@ struct MainView: View {
         let path = viewModel.settings.backgroundImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard path != cachedBgPath else { return }
         cachedBgPath = path
-        if path.isEmpty {
-            cachedBgImage = nil
-        } else {
-            cachedBgImage = NSImage(contentsOfFile: path)
-        }
+        cachedBgImage = path.isEmpty ? nil : NSImage(contentsOfFile: path)
     }
 
-    // MARK: - Left Sidebar (Mirrors Cockpit Tools)
+    // MARK: - Top Floating Command Header (No Left Sidebar — Spacious Studio Layout)
 
-    private var sidebarView: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Top Brand Row (leaves room for macOS traffic lights above)
-            HStack(spacing: 10) {
+    private var topFloatingCommandBar: some View {
+        HStack(spacing: 14) {
+            // Brand wordmark cleanly aligned right next to macOS traffic lights
+            HStack(spacing: 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [CockpitTheme.accentBlue, CockpitTheme.accentCyan],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ))
-                        .frame(width: 32, height: 32)
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(StudioTheme.solarGradient)
+                        .frame(width: 26, height: 26)
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 12.5, weight: .black))
+                        .foregroundStyle(.black.opacity(0.88))
                 }
-
-                if !sidebarCollapsed {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Antigravity")
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundStyle(CockpitTheme.textPrimary)
-                        Text("Lite · Native")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(CockpitTheme.textMuted)
-                    }
-                    Spacer()
-                }
-
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        sidebarCollapsed.toggle()
-                    }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 12))
-                        .foregroundStyle(CockpitTheme.textMuted)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help(sidebarCollapsed ? "展开侧边栏" : "收起侧边栏")
+                Text("Antigravity")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(StudioTheme.inkPrimary)
+                Text("LITE")
+                    .font(.system(size: 9.5, weight: .black, design: .monospaced))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(StudioTheme.solar.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                    .foregroundStyle(StudioTheme.solar)
             }
-            .padding(.top, 34) // clear traffic lights
-            .padding(.horizontal, sidebarCollapsed ? 10 : 14)
-            .padding(.bottom, 20)
-
-            // Primary Navigation
-            VStack(spacing: 5) {
-                sidebarNavItem(
-                    title: "Antigravity",
-                    systemImage: "person.2.fill",
-                    isSelected: viewModel.activeSection == .accounts,
-                    badgeText: "\(viewModel.accounts.count)",
-                    badgeColor: CockpitTheme.accentBlue
-                ) {
-                    viewModel.activeSection = .accounts
-                }
-
-                sidebarNavItem(
-                    title: "代理管理",
-                    systemImage: "network",
-                    isSelected: viewModel.activeSection == .proxy,
-                    badgeText: viewModel.mihomoStatus.isInstalled ? "Mihomo" : "未安装",
-                    badgeColor: viewModel.mihomoStatus.isInstalled ? CockpitTheme.emerald : CockpitTheme.amber
-                ) {
-                    viewModel.activeSection = .proxy
-                }
-            }
-            .padding(.horizontal, 10)
+            .padding(.leading, 72) // clean clearance for traffic lights
 
             Spacer()
 
-            // Active Account Mini Status (when expanded)
-            if !sidebarCollapsed, let active = viewModel.currentAccount {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(CockpitTheme.emerald)
-                            .frame(width: 6, height: 6)
-                        Text("当前登录")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(CockpitTheme.emerald)
-                    }
-                    Text(active.email)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(CockpitTheme.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(CockpitTheme.surfacePanel.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(CockpitTheme.borderSubtle))
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+            // Center Floating Capsule Navigation Switcher
+            HStack(spacing: 4) {
+                capsuleTab(
+                    section: .accounts,
+                    title: "账号工作台",
+                    icon: "person.crop.rectangle.stack",
+                    badge: "\(viewModel.accounts.count)"
+                )
+                capsuleTab(
+                    section: .proxy,
+                    title: "Mihomo 代理",
+                    icon: "dot.radiowaves.left.and.right",
+                    badge: viewModel.mihomoStatus.isInstalled ? "\(viewModel.settings.mihomoSources.count)" : "未装"
+                )
             }
+            .padding(3)
+            .background(StudioTheme.surfaceWell, in: Capsule())
+            .overlay(Capsule().stroke(StudioTheme.hairline, lineWidth: 1))
 
-            Divider()
-                .overlay(CockpitTheme.borderSubtle)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+            Spacer()
 
-            // Bottom Utility Items
-            VStack(spacing: 4) {
-                if viewModel.hasCockpitImportAvailable {
-                    sidebarNavItem(
-                        title: "导入 Cockpit",
-                        systemImage: "square.and.arrow.down",
-                        isSelected: false,
-                        badgeText: nil,
-                        badgeColor: .clear
+            // Right Compact Actions
+            HStack(spacing: 8) {
+                if viewModel.activeSection == .accounts {
+                    if viewModel.hasCockpitImportAvailable {
+                        StudioIconButton(
+                            systemName: "arrow.down.to.line",
+                            tooltip: "从 Cockpit Tools 一键只读导入账号"
+                        ) { viewModel.importFromCockpitTools() }
+                    }
+
+                    StudioIconButton(
+                        systemName: "arrow.clockwise",
+                        tooltip: "刷新全部账号配额",
+                        isLoading: viewModel.isRefreshingAll
                     ) {
-                        viewModel.importFromCockpitTools()
+                        Task { await viewModel.refreshAllQuotas() }
                     }
+
+                    Button {
+                        viewModel.beginOAuth(reauthorizeAccount: nil)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11.5, weight: .bold))
+                            Text("添加账号")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .background(StudioTheme.solarGradient, in: Capsule())
+                        .foregroundStyle(.black.opacity(0.9))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    if viewModel.hasCockpitProxyImportAvailable {
+                        Button {
+                            Task { await viewModel.importCockpitProxySources() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "square.and.arrow.down")
+                                    .font(.system(size: 11))
+                                Text("导入 Cockpit 订阅")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6.5)
+                            .background(StudioTheme.surfaceElevated, in: Capsule())
+                            .overlay(Capsule().stroke(StudioTheme.hairline))
+                            .foregroundStyle(StudioTheme.inkPrimary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.isImportingProxySource || !viewModel.mihomoStatus.isInstalled)
+                    }
+
+                    Button {
+                        viewModel.showAddMihomoProxySheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11.5, weight: .bold))
+                            Text("添加订阅")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .background(StudioTheme.solarGradient, in: Capsule())
+                        .foregroundStyle(.black.opacity(0.9))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!viewModel.mihomoStatus.isInstalled)
                 }
 
-                sidebarNavItem(
-                    title: "设置",
-                    systemImage: "gearshape",
-                    isSelected: false,
-                    badgeText: nil,
-                    badgeColor: .clear
-                ) {
-                    viewModel.showSettingsSheet = true
-                }
+                StudioIconButton(
+                    systemName: "gearshape",
+                    tooltip: "设置启动路径与壁纸"
+                ) { viewModel.showSettingsSheet = true }
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 14)
         }
-        .frame(width: sidebarCollapsed ? 68 : 196)
-        .background(CockpitTheme.sidebarBackground.opacity(0.92))
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(StudioTheme.surface.opacity(0.94))
     }
 
-    private func sidebarNavItem(
-        title: String,
-        systemImage: String,
-        isSelected: Bool,
-        badgeText: String?,
-        badgeColor: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(isSelected ? .white : CockpitTheme.textSecondary)
-                    .frame(width: 20)
-
-                if !sidebarCollapsed {
-                    Text(title)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? .white : CockpitTheme.textSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let badgeText {
-                        Text(badgeText)
-                            .font(.system(size: 9.5, weight: .bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(badgeColor.opacity(isSelected ? 0.35 : 0.16), in: Capsule())
-                            .foregroundStyle(isSelected ? .white : badgeColor)
-                    }
-                }
+    private func capsuleTab(section: MainSection, title: String, icon: String, badge: String) -> some View {
+        let active = viewModel.activeSection == section
+        return Button {
+            viewModel.activeSection = section
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                Text(badge)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        active ? Color.black.opacity(0.22) : Color.white.opacity(0.07),
+                        in: Capsule()
+                    )
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: sidebarCollapsed ? .center : .leading)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isSelected ? CockpitTheme.accentBlue.opacity(0.24) : Color.clear)
+                active ? AnyShapeStyle(StudioTheme.solarGradient) : AnyShapeStyle(Color.clear),
+                in: Capsule()
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(isSelected ? CockpitTheme.accentBlue.opacity(0.55) : Color.clear, lineWidth: 1)
-            )
+            .foregroundStyle(active ? .black.opacity(0.9) : StudioTheme.inkSecondary)
         }
         .buttonStyle(.plain)
-        .help(title)
     }
 
-    // MARK: - Accounts Workspace (Mirrors Screenshot)
+    // MARK: - Accounts Canvas
 
     private var visibleAccounts: [AntigravityAccount] {
         let base = viewModel.filteredAccounts
         switch quickFilter {
-        case .all:
-            return base
-        case .active:
-            return base.filter { viewModel.isCurrent($0) }
-        case .issues:
-            return base.filter { $0.disabled || ($0.quotaError?.isEmpty == false) }
+        case .all: return base
+        case .active: return base.filter { viewModel.isCurrent($0) }
+        case .issues: return base.filter { $0.disabled || ($0.quotaError?.isEmpty == false) }
         }
     }
 
-    private var accountsWorkspace: some View {
+    private var accountsCanvas: some View {
         let accountsList = visibleAccounts
         let allSelected = !accountsList.isEmpty && accountsList.allSatisfy { viewModel.selectedAccountIds.contains($0.id) }
 
-        return VStack(spacing: 12) {
-            topControlToolbar(totalVisible: accountsList.count)
-            selectionAndStatusStrip(allSelected: allSelected, accountsList: accountsList)
-
+        return Group {
             if viewModel.accounts.isEmpty {
                 emptyStateView
-            } else if accountsList.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 32))
-                        .foregroundStyle(CockpitTheme.textMuted)
-                    Text("未找到匹配的账号")
-                        .font(.headline)
-                    Button("重置筛选") {
-                        viewModel.searchText = ""
-                        quickFilter = .all
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    if viewModel.layoutMode == .grid {
-                        LazyVGrid(columns: threeColumns, spacing: 14) {
-                            ForEach(accountsList) { account in
-                                makeCard(account: account, compact: false)
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let active = viewModel.currentAccount {
+                            activeSpotlightCard(active)
+                        }
+
+                        filterAndBatchRow(allSelected: allSelected, accountsList: accountsList)
+
+                        if accountsList.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 28))
+                                    .foregroundStyle(StudioTheme.inkMuted)
+                                Text("没有符合筛选条件的账号")
+                                    .font(.subheadline)
+                                    .foregroundStyle(StudioTheme.inkSecondary)
+                                Button("重置筛选") {
+                                    viewModel.searchText = ""
+                                    quickFilter = .all
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 48)
+                        } else if viewModel.layoutMode == .list {
+                            LazyVStack(spacing: 8) {
+                                ForEach(accountsList) { account in
+                                    makeCard(account: account, compact: true)
+                                }
+                            }
+                        } else {
+                            LazyVGrid(columns: twoColumns, spacing: 12) {
+                                ForEach(accountsList) { account in
+                                    makeCard(account: account, compact: false)
+                                }
                             }
                         }
-                        .padding(.bottom, 22)
-                    } else {
-                        LazyVStack(spacing: 10) {
-                            ForEach(accountsList) { account in
-                                makeCard(account: account, compact: true)
-                            }
-                        }
-                        .padding(.bottom, 22)
                     }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 18)
                 }
-                .scrollIndicators(.automatic)
             }
         }
-        .padding(.top, 16)
+    }
+
+    // MARK: - Hero Active Account Spotlight Banner (Unique to Antigravity Lite!)
+
+    private func activeSpotlightCard(_ account: AntigravityAccount) -> some View {
+        let proxyBadge = ProxyResolver.displayBadge(for: account, settings: viewModel.settings)
+        let tiles = extractQuotaRings(from: account)
+
+        return HStack(spacing: 18) {
+            // Active Identity
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(StudioTheme.avatarColor(for: account.email).opacity(0.20))
+                        .frame(width: 44, height: 44)
+                    Circle()
+                        .stroke(StudioTheme.mint, lineWidth: 2)
+                        .frame(width: 44, height: 44)
+                    Text(StudioTheme.monogram(for: account.email, notes: account.notes))
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(StudioTheme.avatarColor(for: account.email))
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(StudioTheme.mint)
+                                .frame(width: 6, height: 6)
+                            Text("ACTIVE")
+                                .font(.system(size: 9.5, weight: .black, design: .monospaced))
+                                .foregroundStyle(StudioTheme.mint)
+                        }
+                        if let tier = account.effectiveTier {
+                            let tc = StudioTheme.tierColors(for: tier)
+                            Text(tier)
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(tc.bg, in: Capsule())
+                                .foregroundStyle(tc.fg)
+                        }
+                        if let notes = account.notes, !notes.isEmpty {
+                            Text("· \(notes)")
+                                .font(.caption)
+                                .foregroundStyle(StudioTheme.inkSecondary)
+                        }
+                    }
+
+                    Text(account.email)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(StudioTheme.inkPrimary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 10) {
+                        Label(proxyBadge, systemImage: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 11))
+                            .foregroundStyle(StudioTheme.mint)
+                            .lineLimit(1)
+                        Text("积分 \(account.quota?.creditsRemaining ?? 0)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(StudioTheme.inkMuted)
+                    }
+                }
+            }
+
+            Spacer(minLength: 10)
+
+            // 4 Radial Quota Rings
+            if !tiles.isEmpty {
+                HStack(spacing: 14) {
+                    ForEach(tiles) { tile in
+                        VStack(spacing: 4) {
+                            QuotaRingView(percentage: tile.percentage, size: 42, lineWidth: 4)
+                            Text(tile.shortLabel)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(StudioTheme.inkSecondary)
+                            Text(tile.countdown)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(StudioTheme.inkMuted)
+                        }
+                    }
+                }
+            }
+
+            // Direct Launch Controls
+            VStack(alignment: .trailing, spacing: 7) {
+                Button {
+                    Task {
+                        await viewModel.performSwitch(
+                            account: account,
+                            client: .desktop,
+                            launchAfterSwitch: true
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if viewModel.isSwitching {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10.5))
+                        }
+                        Text("启动 Antigravity")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(StudioTheme.solarGradient, in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(.black.opacity(0.9))
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isSwitching)
+
+                Button {
+                    Task {
+                        await viewModel.performSwitch(
+                            account: account,
+                            client: .cli,
+                            launchAfterSwitch: true
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 10.5))
+                        Text("打开 agy CLI")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .background(StudioTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong))
+                    .foregroundStyle(StudioTheme.inkPrimary)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isSwitching)
+            }
+        }
         .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .background(StudioTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [StudioTheme.solar.opacity(0.55), StudioTheme.mint.opacity(0.35), StudioTheme.hairline],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.2
+                )
+        )
+    }
+
+    // MARK: - Search, Filter & Batch Strip
+
+    private func filterAndBatchRow(allSelected: Bool, accountsList: [AntigravityAccount]) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                let ids = Set(accountsList.map(\.id))
+                if allSelected {
+                    viewModel.selectedAccountIds.subtract(ids)
+                } else {
+                    viewModel.selectedAccountIds.formUnion(ids)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: allSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 14))
+                        .foregroundStyle(allSelected ? StudioTheme.solar : StudioTheme.inkMuted)
+                    Text("全选")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            // Search input
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(StudioTheme.inkMuted)
+                TextField("搜索邮箱、备注或标签...", text: $viewModel.searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                if !viewModel.searchText.isEmpty {
+                    Button { viewModel.searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(StudioTheme.inkMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
+            .frame(maxWidth: 250)
+
+            // Contextual Batch Controls
+            if !viewModel.selectedAccountIds.isEmpty {
+                Button {
+                    viewModel.showBatchProxySheet = true
+                } label: {
+                    Label("批量分配 Mihomo 节点 (\(viewModel.selectedAccountIds.count))", systemImage: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(StudioTheme.solarGradient, in: Capsule())
+                        .foregroundStyle(.black.opacity(0.9))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Task { await viewModel.refreshAllQuotas(onlySelected: true) }
+                } label: {
+                    Text("批量刷新")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(StudioTheme.surfaceElevated, in: Capsule())
+                        .overlay(Capsule().stroke(StudioTheme.hairline))
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isRefreshingAll)
+
+                Button("取消") { viewModel.clearSelection() }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(StudioTheme.inkMuted)
+            }
+
+            Spacer()
+
+            // Filter & Sort pills
+            Menu {
+                ForEach(AccountQuickFilter.allCases) { f in
+                    Button(f.rawValue) { quickFilter = f }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(quickFilter.rawValue)
+                    Image(systemName: "chevron.down").font(.system(size: 9))
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(StudioTheme.inkSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
+                .background(StudioTheme.surface, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            Menu {
+                ForEach(AccountSortOption.allCases) { opt in
+                    Button(opt.rawValue) { viewModel.sortOption = opt }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down").font(.system(size: 10))
+                    Text(viewModel.sortOption.rawValue)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(StudioTheme.inkSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
+                .background(StudioTheme.surface, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            // Layout toggle (Telemetry Rows vs Ring Cards)
+            HStack(spacing: 2) {
+                layoutPillButton(icon: "rectangle.grid.1x2", mode: .list, tip: "遥测列表视图（默认，一屏尽览）")
+                layoutPillButton(icon: "rectangle.grid.2x2", mode: .grid, tip: "双列环形卡片视图")
+            }
+            .padding(2)
+            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
+        }
+    }
+
+    private func layoutPillButton(icon: String, mode: ViewLayoutMode, tip: String) -> some View {
+        let active = viewModel.layoutMode == mode
+        return Button {
+            viewModel.layoutMode = mode
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(active ? .black.opacity(0.88) : StudioTheme.inkMuted)
+                .frame(width: 26, height: 24)
+                .background(active ? AnyShapeStyle(StudioTheme.solarGradient) : AnyShapeStyle(Color.clear), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .help(tip)
     }
 
     private func makeCard(account: AntigravityAccount, compact: Bool) -> some View {
@@ -380,7 +651,10 @@ struct MainView: View {
             hasCustomProxy: account.proxyConfig.mode != .followGlobal || viewModel.settings.globalMihomoSourceId != nil || !viewModel.settings.globalProxyURL.isEmpty,
             compact: compact,
             onToggleSelect: { viewModel.toggleSelect(account.id) },
-            onSwitch: { viewModel.switchSheetAccount = account },
+            onSwitch: {
+                viewModel.switchError = nil
+                viewModel.switchSheetAccount = account
+            },
             onRefresh: { Task { await viewModel.refreshQuota(for: account) } },
             onReauth: { viewModel.beginOAuth(reauthorizeAccount: account) },
             onEdit: { viewModel.editSheetAccount = account },
@@ -388,244 +662,22 @@ struct MainView: View {
         )
     }
 
-    // MARK: - Top Control Bar (Pill Toolbar Matching Screenshot)
-
-    private func topControlToolbar(totalVisible: Int) -> some View {
-        HStack(spacing: 10) {
-            // Search capsule
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(CockpitTheme.textMuted)
-                TextField("搜索账号...", text: $viewModel.searchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                if !viewModel.searchText.isEmpty {
-                    Button { viewModel.searchText = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(CockpitTheme.textMuted)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .background(CockpitTheme.surfaceInput, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(CockpitTheme.borderSubtle))
-            .frame(maxWidth: 260)
-
-            // Layout toggle pills (List / Grid)
-            HStack(spacing: 4) {
-                CockpitIconButton(
-                    systemName: "list.bullet",
-                    tooltip: "列表视图",
-                    isActive: viewModel.layoutMode == .list
-                ) { viewModel.layoutMode = .list }
-
-                CockpitIconButton(
-                    systemName: "square.grid.2x2",
-                    tooltip: "卡片网格视图",
-                    isActive: viewModel.layoutMode == .grid
-                ) { viewModel.layoutMode = .grid }
-            }
-
-            // Filter menu pill
-            Menu {
-                ForEach(AccountQuickFilter.allCases) { f in
-                    Button(f.rawValue) { quickFilter = f }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 11))
-                    Text("\(quickFilter.rawValue) (\(totalVisible))")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .foregroundStyle(CockpitTheme.textPrimary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6.5)
-                .background(CockpitTheme.surfacePill, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(CockpitTheme.borderSubtle))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-
-            // Sort menu pill
-            Menu {
-                ForEach(AccountSortOption.allCases) { opt in
-                    Button(opt.rawValue) { viewModel.sortOption = opt }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 11))
-                    Text(viewModel.sortOption.rawValue)
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .foregroundStyle(CockpitTheme.textPrimary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6.5)
-                .background(CockpitTheme.surfacePill, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(CockpitTheme.borderSubtle))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-
-            Spacer()
-
-            // Action Icon Cluster
-            HStack(spacing: 7) {
-                if viewModel.hasCockpitImportAvailable {
-                    CockpitIconButton(
-                        systemName: "arrow.down.to.line",
-                        tooltip: "从 Cockpit Tools 一键导入账号"
-                    ) { viewModel.importFromCockpitTools() }
-                }
-
-                // Glowing blue "+" Add Account button
-                CockpitIconButton(
-                    systemName: "plus",
-                    tooltip: "Google OAuth 添加账号",
-                    isActive: true
-                ) { viewModel.beginOAuth(reauthorizeAccount: nil) }
-
-                CockpitIconButton(
-                    systemName: "arrow.clockwise",
-                    tooltip: "刷新全部账号配额",
-                    isLoading: viewModel.isRefreshingAll
-                ) {
-                    Task { await viewModel.refreshAllQuotas() }
-                }
-
-                CockpitIconButton(
-                    systemName: "network",
-                    tooltip: "打开 Mihomo 代理管理"
-                ) { viewModel.activeSection = .proxy }
-
-                CockpitIconButton(
-                    systemName: "gearshape",
-                    tooltip: "应用设置"
-                ) { viewModel.showSettingsSheet = true }
+    private func extractQuotaRings(from account: AntigravityAccount) -> [SpotlightRingItem] {
+        guard let groups = account.quota?.groups else { return [] }
+        var result: [SpotlightRingItem] = []
+        for g in groups {
+            let prefix = g.name.lowercased().contains("gemini") ? "Gem" : (g.name.lowercased().contains("claude") ? "Cld" : String(g.name.prefix(3)))
+            for b in g.buckets {
+                let win = b.window.lowercased().contains("5h") ? "5h" : (b.window.lowercased().contains("week") ? "W" : b.windowBadge)
+                result.append(SpotlightRingItem(
+                    id: "\(g.name)-\(b.id)",
+                    shortLabel: "\(prefix)·\(win)",
+                    percentage: b.percentage,
+                    countdown: ISO8601DateParser.formatCountdown(to: b.resetDate)
+                ))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(CockpitTheme.surfacePanel.opacity(0.90), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(CockpitTheme.borderSubtle))
-    }
-
-    // MARK: - Selection & Batch Strip
-
-    private func selectionAndStatusStrip(allSelected: Bool, accountsList: [AntigravityAccount]) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                let ids = Set(accountsList.map(\.id))
-                if allSelected {
-                    viewModel.selectedAccountIds.subtract(ids)
-                } else {
-                    viewModel.selectedAccountIds.formUnion(ids)
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: allSelected ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 14))
-                        .foregroundStyle(allSelected ? CockpitTheme.accentBlue : CockpitTheme.textMuted)
-                    Text("全选")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(CockpitTheme.textSecondary)
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(accountsList.isEmpty)
-
-            if !viewModel.selectedAccountIds.isEmpty {
-                Text("已选 \(viewModel.selectedAccountIds.count)")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(CockpitTheme.accentBlue.opacity(0.22), in: Capsule())
-                    .foregroundStyle(CockpitTheme.accentBlue)
-
-                Button {
-                    viewModel.showBatchProxySheet = true
-                } label: {
-                    Label("批量分配代理", systemImage: "network.badge.shield.half.filled")
-                        .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(CockpitTheme.accentBlue, in: RoundedRectangle(cornerRadius: 7))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Task { await viewModel.refreshAllQuotas(onlySelected: true) }
-                } label: {
-                    Label("批量刷新", systemImage: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(CockpitTheme.surfacePill, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(CockpitTheme.borderSubtle))
-                        .foregroundStyle(CockpitTheme.textPrimary)
-                }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isRefreshingAll)
-
-                Button("取消") {
-                    viewModel.clearSelection()
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(CockpitTheme.textMuted)
-            } else {
-                Spacer()
-                HStack(spacing: 6) {
-                    Text("全部")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("\(viewModel.accounts.count)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(CockpitTheme.accentBlue.opacity(0.24), in: Capsule())
-                        .foregroundStyle(CockpitTheme.accentBlue)
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 4.5)
-                .background(CockpitTheme.surfacePill, in: Capsule())
-                .overlay(Capsule().stroke(CockpitTheme.borderSubtle))
-            }
-
-            Spacer()
-
-            // Mihomo quick status pill
-            Button {
-                viewModel.activeSection = .proxy
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(viewModel.mihomoStatus.isInstalled ? CockpitTheme.emerald : CockpitTheme.amber)
-                        .frame(width: 6.5, height: 6.5)
-                    Text(
-                        viewModel.mihomoStatus.isInstalled
-                            ? "Mihomo \(viewModel.mihomoStatus.version ?? "") · \(viewModel.settings.mihomoSources.count) 订阅"
-                            : "Mihomo 未安装"
-                    )
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(CockpitTheme.textSecondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(CockpitTheme.surfacePill, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(CockpitTheme.borderSubtle))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(CockpitTheme.surfacePanel.opacity(0.86), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(CockpitTheme.borderSubtle))
+        return Array(result.prefix(4))
     }
 
     // MARK: - Empty State & Toast
@@ -634,34 +686,31 @@ struct MainView: View {
         VStack(spacing: 16) {
             ZStack {
                 Circle()
-                    .fill(CockpitTheme.accentBlue.opacity(0.16))
-                    .frame(width: 72, height: 72)
-                Image(systemName: "paperplane.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(CockpitTheme.accentCyan)
+                    .fill(StudioTheme.solar.opacity(0.14))
+                    .frame(width: 70, height: 70)
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(StudioTheme.solarGradient)
             }
-            Text("欢迎使用 Antigravity Lite")
+            Text("Antigravity Lite")
                 .font(.title2.bold())
-            Text("纯原生 macOS 轻量级 Antigravity 账号管理器 · 内置 Mihomo 订阅代理内核，支持桌面端与 CLI (agy) 切号启动。")
+            Text("轻量级 macOS 原生 Antigravity 桌面端 & CLI (`agy`) 账号驾驶舱，内置 Mihomo 订阅代理内核。")
                 .font(.subheadline)
-                .foregroundStyle(CockpitTheme.textSecondary)
+                .foregroundStyle(StudioTheme.inkSecondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 480)
+                .frame(maxWidth: 460)
 
             HStack(spacing: 12) {
                 if viewModel.hasCockpitImportAvailable {
                     Button {
                         viewModel.importFromCockpitTools()
                     } label: {
-                        Label("一键从 Cockpit Tools 导入账号", systemImage: "square.and.arrow.down.fill")
+                        Label("一键从 Cockpit 导入现有账号", systemImage: "square.and.arrow.down.fill")
                             .padding(.horizontal, 16)
                             .padding(.vertical, 9)
-                            .background(
-                                LinearGradient(colors: [CockpitTheme.accentBlue, CockpitTheme.accentCyan], startPoint: .leading, endPoint: .trailing),
-                                in: RoundedRectangle(cornerRadius: 9)
-                            )
-                            .foregroundStyle(.white)
-                            .font(.subheadline.weight(.semibold))
+                            .background(StudioTheme.solarGradient, in: Capsule())
+                            .foregroundStyle(.black.opacity(0.9))
+                            .font(.subheadline.weight(.bold))
                     }
                     .buttonStyle(.plain)
                 }
@@ -669,17 +718,16 @@ struct MainView: View {
                 Button {
                     viewModel.beginOAuth(reauthorizeAccount: nil)
                 } label: {
-                    Label("Google OAuth 登录添加", systemImage: "person.badge.plus")
+                    Label("Google OAuth 登录", systemImage: "person.badge.plus")
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
-                        .background(CockpitTheme.surfacePill, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(CockpitTheme.borderMedium))
-                        .foregroundStyle(CockpitTheme.textPrimary)
+                        .background(StudioTheme.surfaceElevated, in: Capsule())
+                        .overlay(Capsule().stroke(StudioTheme.hairlineStrong))
+                        .foregroundStyle(StudioTheme.inkPrimary)
                         .font(.subheadline.weight(.medium))
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -687,15 +735,22 @@ struct MainView: View {
     private func toastBanner(_ toast: ToastMessage) -> some View {
         HStack(spacing: 8) {
             Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(toast.isError ? CockpitTheme.coral : CockpitTheme.emerald)
+                .foregroundStyle(toast.isError ? StudioTheme.coral : StudioTheme.mint)
             Text(toast.text)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(CockpitTheme.textPrimary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(StudioTheme.inkPrimary)
                 .lineLimit(2)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(CockpitTheme.surfacePanel, in: Capsule())
-        .overlay(Capsule().stroke((toast.isError ? CockpitTheme.coral : CockpitTheme.emerald).opacity(0.55), lineWidth: 1))
+        .padding(.vertical, 9)
+        .background(StudioTheme.surfaceElevated, in: Capsule())
+        .overlay(Capsule().stroke((toast.isError ? StudioTheme.coral : StudioTheme.mint).opacity(0.55), lineWidth: 1))
     }
+}
+
+private struct SpotlightRingItem: Identifiable {
+    let id: String
+    let shortLabel: String
+    let percentage: Int
+    let countdown: String
 }

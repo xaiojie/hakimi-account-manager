@@ -75,8 +75,8 @@ for (px, filename) in sizes {
     let path = NSBezierPath(roundedRect: cardRect, xRadius: radius, yRadius: radius)
 
     let gradient = NSGradient(
-        starting: NSColor(calibratedRed: 0.08, green: 0.44, blue: 0.96, alpha: 1.0),
-        ending: NSColor(calibratedRed: 0.05, green: 0.78, blue: 0.88, alpha: 1.0)
+        starting: NSColor(calibratedRed: 1.00, green: 0.43, blue: 0.18, alpha: 1.0),
+        ending: NSColor(calibratedRed: 0.98, green: 0.67, blue: 0.14, alpha: 1.0)
     )!
     gradient.draw(in: path, angle: -45)
 

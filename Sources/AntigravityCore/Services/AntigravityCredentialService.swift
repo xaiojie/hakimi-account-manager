@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum CredentialError: LocalizedError {
@@ -14,11 +15,11 @@ public enum CredentialError: LocalizedError {
     }
 }
 
-/// Manages Antigravity Desktop & CLI (`agy`) credentials on macOS:
+/// Manages Antigravity Desktop & CLI (`agy`) credentials on macOS with byte-compatible format:
 /// - macOS Keychain: service="gemini", account="antigravity", value="go-keyring-base64:<base64(payload)>" (NEVER passes -A or -T)
 /// - Desktop fallback file: ~/.gemini/jetski-standalone-oauth-token
 /// - CLI session file: ~/.gemini/antigravity-cli/antigravity-oauth-token
-/// - Hub lifecycle: stops and restarts `Antigravity.app` owned `agy --hub --app_data_dir antigravity` processes.
+/// - Hub lifecycle: stops and restarts `agy --hub --app_data_dir antigravity` processes cleanly.
 public enum AntigravityCredentialService {
     public static let keychainService = "gemini"
     public static let keychainAccount = "antigravity"
@@ -40,7 +41,36 @@ public enum AntigravityCredentialService {
         cliDirectory.appendingPathComponent("antigravity-oauth-token")
     }
 
-    public static func buildCredentialPayloadJSON(for account: AntigravityAccount, includeEmailHint: Bool = false) throws -> String {
+    private struct EncodableToken: Encodable {
+        let access_token: String
+        let token_type: String
+        let refresh_token: String
+        let expiry: String
+    }
+
+    private struct EncodablePayload: Encodable {
+        let token: EncodableToken
+        let auth_method: String
+        let id_token: String?
+        let id_token_email: String?
+    }
+
+    private static let microsecondFormatterLock = NSLock()
+    private static let utcDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'.000000Z'"
+        return f
+    }()
+
+    /// Builds exact Antigravity credential JSON.
+    /// IMPORTANT: `includeEmailHint` must stay `false` for Keychain & real Desktop/CLI files
+    /// (only `true` for isolated `agy usage` temporary quota profiles).
+    public static func buildCredentialPayloadJSON(
+        for account: AntigravityAccount,
+        includeEmailHint: Bool = false
+    ) throws -> String {
         let access = account.token.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let refresh = account.token.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !access.isEmpty, !refresh.isEmpty else {
@@ -48,27 +78,26 @@ public enum AntigravityCredentialService {
         }
 
         let expiryDate = Date(timeIntervalSince1970: TimeInterval(account.token.expiryTimestamp))
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let expiryString = formatter.string(from: expiryDate)
-
-        var payload: [String: Any] = [
-            "token": [
-                "access_token": access,
-                "token_type": account.token.tokenType.isEmpty ? "Bearer" : account.token.tokenType,
-                "refresh_token": refresh,
-                "expiry": expiryString
-            ],
-            "auth_method": "consumer"
-        ]
-        if let idToken = account.token.idToken?.trimmingCharacters(in: .whitespacesAndNewlines), !idToken.isEmpty {
-            payload["id_token"] = idToken
-        }
-        if includeEmailHint {
-            payload["id_token_email"] = account.email
+        let expiryString = microsecondFormatterLock.withLock {
+            utcDateFormatter.string(from: expiryDate)
         }
 
-        let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        let trimmedIdToken = account.token.idToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = EncodablePayload(
+            token: EncodableToken(
+                access_token: access,
+                token_type: "Bearer",
+                refresh_token: refresh,
+                expiry: expiryString
+            ),
+            auth_method: "consumer",
+            id_token: (trimmedIdToken?.isEmpty == false) ? trimmedIdToken : nil,
+            id_token_email: includeEmailHint ? account.email : nil
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = try encoder.encode(payload)
         guard let json = String(data: data, encoding: .utf8) else {
             throw CredentialError.fileWriteFailed("无法编码 JSON")
         }
@@ -77,7 +106,8 @@ public enum AntigravityCredentialService {
 
     /// Perform credential switch for either Antigravity Desktop or Antigravity CLI (`agy`).
     public static func writeCredentials(for account: AntigravityAccount, target: LaunchClient) throws {
-        let payloadJSON = try buildCredentialPayloadJSON(for: account, includeEmailHint: true)
+        // Strictly match Cockpit Tools: NO extra `id_token_email` field in real system/desktop/cli files!
+        let payloadJSON = try buildCredentialPayloadJSON(for: account, includeEmailHint: false)
 
         // 1. Stop any running Antigravity hub daemons so they reload fresh credentials cleanly.
         let stoppedHubs = stopAntigravityHubs()
@@ -99,18 +129,14 @@ public enum AntigravityCredentialService {
         }
     }
 
-    /// Detect the currently active email written to `~/.gemini/jetski-standalone-oauth-token` or Keychain.
+    /// Detect the currently active email from local token files (NEVER calls `security find-generic-password -w`,
+    /// which blocks on macOS Keychain ACL prompts when the item was created by another app).
     public static func detectCurrentActiveEmail() -> String? {
         if let data = try? Data(contentsOf: desktopTokenFile),
            let email = extractEmailFromCredentialJSON(data) {
             return email
         }
         if let data = try? Data(contentsOf: cliTokenFile),
-           let email = extractEmailFromCredentialJSON(data) {
-            return email
-        }
-        if let keychainJSON = readMacOSKeychain(),
-           let data = keychainJSON.data(using: .utf8),
            let email = extractEmailFromCredentialJSON(data) {
             return email
         }
@@ -166,8 +192,15 @@ public enum AntigravityCredentialService {
         let stderrPipe = Pipe()
         process.standardError = stderrPipe
         process.standardOutput = Pipe()
+        process.standardInput = FileHandle.nullDevice
         try process.run()
-        process.waitUntilExit()
+
+        let sem = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in sem.signal() }
+        if sem.wait(timeout: .now() + 15.0) == .timedOut {
+            process.terminate()
+            throw CredentialError.keychainWriteFailed("写入 macOS 钥匙串超时（15s），请确认系统未弹出钥匙串授权阻塞框")
+        }
 
         if process.terminationStatus != 0 {
             let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
@@ -176,7 +209,7 @@ public enum AntigravityCredentialService {
         }
     }
 
-    private static func readMacOSKeychain() -> String? {
+    public static func readMacOSKeychain() -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         process.arguments = [
@@ -234,9 +267,10 @@ public enum AntigravityCredentialService {
     }
 
     private static func stopAntigravityHubs() -> [RunningHub] {
+        let myUid = geteuid()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axww", "-o", "pid=,command="]
+        process.arguments = ["-axww", "-o", "uid=,pid=,command="]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = Pipe()
@@ -253,11 +287,12 @@ public enum AntigravityCredentialService {
         for line in output.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
-            let parts = trimmed.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
-            guard parts.count == 2, let pid = Int32(parts[0]) else { continue }
-            let command = String(parts[1])
+            let parts = trimmed.split(maxSplits: 2, whereSeparator: { $0.isWhitespace })
+            guard parts.count == 3,
+                  let uid = UInt32(parts[0]), uid == myUid,
+                  let pid = Int32(parts[1]) else { continue }
+            let command = String(parts[2])
             let lower = command.lowercased()
-            // Match `~/.gemini/bin/agy --hub --app_data_dir antigravity` (exclude IDE hub)
             guard lower.contains("/.gemini/bin/agy"),
                   lower.contains("--hub"),
                   lower.contains("--app_data_dir antigravity") || lower.contains("--app_data_dir=antigravity"),
@@ -273,7 +308,7 @@ public enum AntigravityCredentialService {
             kill(hub.pid, SIGTERM)
         }
         if !hubs.isEmpty {
-            let deadline = Date().addingTimeInterval(2.0)
+            let deadline = Date().addingTimeInterval(3.0)
             while Date() < deadline {
                 let alive = hubs.contains { kill($0.pid, 0) == 0 }
                 if !alive { break }

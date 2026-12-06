@@ -1,12 +1,25 @@
 import AntigravityCore
 import AppKit
+import Darwin
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var sigtermSource: DispatchSourceSignal?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.activate(ignoringOtherApps: true)
+
+        // Ensure even SIGTERM (`killall`) cleanly tears down all Mihomo child daemons
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler {
+            MihomoRuntimeService.shared.shutdownAll()
+            NSApp.terminate(nil)
+        }
+        source.resume()
+        self.sigtermSource = source
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -26,12 +39,12 @@ struct AntigravityLiteApp: App {
     var body: some Scene {
         Window("Antigravity Lite", id: "main") {
             MainView(viewModel: viewModel)
-                .frame(minWidth: 1020, minHeight: 680)
+                .frame(minWidth: 980, minHeight: 660)
                 .preferredColorScheme(.dark)
                 .background(WindowPerformanceConfigurator())
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1180, height: 780)
+        .defaultSize(width: 1120, height: 740)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("添加账号 (OAuth)...") {
@@ -51,7 +64,7 @@ struct AntigravityLiteApp: App {
                 .preferredColorScheme(.dark)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "paperplane.circle.fill")
+                Image(systemName: "bolt.horizontal.circle.fill")
                 if let current = viewModel.currentAccount {
                     Text(current.email.split(separator: "@").first.map(String.init) ?? "AGY")
                 }

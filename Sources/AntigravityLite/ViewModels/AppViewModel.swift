@@ -50,11 +50,12 @@ public final class AppViewModel {
     // UI State
     public var searchText: String = ""
     public var sortOption: AccountSortOption = .defaultOrder
-    public var layoutMode: ViewLayoutMode = .grid
+    public var layoutMode: ViewLayoutMode = .list
     public var selectedAccountIds: Set<String> = []
     public var refreshingAccountIds: Set<String> = []
     public var isRefreshingAll: Bool = false
     public var isSwitching: Bool = false
+    public var switchError: String?
     public var toast: ToastMessage?
 
     // Modal Presentation State
@@ -647,13 +648,16 @@ public final class AppViewModel {
     ) async {
         guard !isSwitching else { return }
         isSwitching = true
+        switchError = nil
         defer { isSwitching = false }
 
         let proxy: ResolvedProxy
         do {
             proxy = try await resolveLiveProxy(for: account)
         } catch {
-            showToast("启动 Mihomo 代理隧道失败：\(error.localizedDescription)", isError: true)
+            let msg = "启动 Mihomo 代理隧道失败：\(error.localizedDescription)"
+            switchError = msg
+            showToast(msg, isError: true)
             return
         }
 
@@ -668,7 +672,9 @@ public final class AppViewModel {
                     accounts[idx].disabledReason = nil
                 }
             } catch {
-                showToast("切换前刷新令牌失败（\(error.localizedDescription)），请先重新授权", isError: true)
+                let msg = "切换前刷新令牌失败（\(error.localizedDescription)），请先重新授权"
+                switchError = msg
+                showToast(msg, isError: true)
                 return
             }
         }
@@ -708,11 +714,13 @@ public final class AppViewModel {
             }
             settings.defaultClient = client
             persist()
+            switchError = nil
             switchSheetAccount = nil
 
             let actionLabel = launchAfterSwitch ? "切换并启动 \(client.title)" : "已切换账号（\(client.title)）"
             showToast("\(actionLabel)：\(workingAccount.email)")
         } catch {
+            switchError = error.localizedDescription
             showToast(error.localizedDescription, isError: true)
         }
     }

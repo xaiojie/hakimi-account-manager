@@ -192,6 +192,46 @@ public enum ProxyResolver {
         }
     }
 
+    /// Environment variables specifically for Antigravity Desktop (`open --env`).
+    /// For local Mihomo mixed ports (`http://127.0.0.1:<port>`), matches Cockpit Tools:
+    /// `https_proxy=http://127.0.0.1:<port>` (CONNECT) and `http_proxy`/`all_proxy=socks5h://127.0.0.1:<port>`.
+    public static func desktopEnvironmentPairs(for proxy: ResolvedProxy) -> [(String, String)] {
+        switch proxy {
+        case .followSystem:
+            return []
+        case .direct:
+            return [
+                ("http_proxy", ""),
+                ("https_proxy", ""),
+                ("all_proxy", ""),
+                ("HTTP_PROXY", ""),
+                ("HTTPS_PROXY", ""),
+                ("ALL_PROXY", ""),
+                ("no_proxy", "*"),
+                ("NO_PROXY", "*")
+            ]
+        case .proxyURL(let url):
+            if let comps = URLComponents(string: url),
+               (comps.host == "127.0.0.1" || comps.host == "localhost"),
+               let port = comps.port,
+               comps.user == nil {
+                let socks = "socks5h://127.0.0.1:\(port)"
+                let http = "http://127.0.0.1:\(port)"
+                return [
+                    ("http_proxy", socks),
+                    ("https_proxy", http),
+                    ("all_proxy", socks),
+                    ("HTTP_PROXY", socks),
+                    ("HTTPS_PROXY", http),
+                    ("ALL_PROXY", socks),
+                    ("no_proxy", "localhost,127.0.0.1,::1"),
+                    ("NO_PROXY", "localhost,127.0.0.1,::1")
+                ]
+            }
+            return environmentPairs(for: proxy)
+        }
+    }
+
     public static func desktopLaunchArgs(for proxy: ResolvedProxy) -> [String] {
         switch proxy {
         case .followSystem:
@@ -199,10 +239,20 @@ public enum ProxyResolver {
         case .direct:
             return ["--no-proxy-server"]
         case .proxyURL(let url):
+            // For local Mihomo mixed listeners, pass `socks5://127.0.0.1:<port>` (matching Cockpit Tools)
+            if let comps = URLComponents(string: url),
+               (comps.host == "127.0.0.1" || comps.host == "localhost"),
+               let port = comps.port,
+               comps.user == nil {
+                return [
+                    "--proxy-server=socks5://127.0.0.1:\(port)",
+                    "--proxy-bypass-list=localhost;127.0.0.1;[::1]"
+                ]
+            }
             let sanitized = redactedDisplay(url).replacingOccurrences(of: "socks5h://", with: "socks5://")
             return [
                 "--proxy-server=\(sanitized)",
-                "--proxy-bypass-list=127.0.0.1;localhost;::1"
+                "--proxy-bypass-list=localhost;127.0.0.1;[::1]"
             ]
         }
     }

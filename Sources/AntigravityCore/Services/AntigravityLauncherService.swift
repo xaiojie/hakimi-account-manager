@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 public enum LauncherError: LocalizedError {
@@ -21,7 +22,7 @@ public enum LauncherError: LocalizedError {
     }
 }
 
-/// Handles detection, closing, and launching of Antigravity Desktop & Antigravity CLI (`agy`) on macOS.
+/// Handles detection, POSIX process closing, and launching of Antigravity Desktop & Antigravity CLI (`agy`) on macOS.
 /// Explicitly excludes Antigravity IDE.
 public enum AntigravityLauncherService {
     // MARK: - Auto Detection
@@ -88,27 +89,94 @@ public enum AntigravityLauncherService {
         return FileManager.default.isExecutableFile(atPath: trimmed)
     }
 
-    // MARK: - Desktop Close & Launch
+    // MARK: - Reliable POSIX Close for Antigravity Desktop & its Embedded Hub
 
-    public static func closeRunningAntigravityDesktop(timeoutSeconds: Double = 5.0) {
-        let running = NSWorkspace.shared.runningApplications.filter { app in
-            guard let url = app.bundleURL?.path.lowercased() else { return false }
-            return url.hasSuffix("/antigravity.app") && !url.contains("antigravity ide.app")
-        }
-        for app in running {
-            app.terminate()
+    /// Finds PIDs of running `Antigravity.app` main process and its embedded `language_server` hub
+    /// (strictly excluding Antigravity IDE and Antigravity Lite itself).
+    public static func findRunningAntigravityDesktopPIDs() -> (mainPids: [Int32], serverPids: [Int32]) {
+        let myUid = geteuid()
+        let myPid = getpid()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-axww", "-o", "uid=,pid=,command="]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            return ([], [])
         }
 
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            let stillAlive = running.contains { !$0.isTerminated }
-            if !stillAlive { break }
+        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        var mainPids: [Int32] = []
+        var serverPids: [Int32] = []
+
+        for line in output.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.split(maxSplits: 2, whereSeparator: { $0.isWhitespace })
+            guard parts.count == 3,
+                  let uid = UInt32(parts[0]), uid == myUid,
+                  let pid = Int32(parts[1]), pid != myPid else { continue }
+
+            let cmd = String(parts[2])
+            let lower = cmd.lowercased()
+            if lower.contains("antigravity ide.app") || lower.contains("antigravity lite.app") || lower.contains("antigravity tools.app") {
+                continue
+            }
+            if lower.contains("antigravity.app/contents/macos/antigravity")
+                && !lower.contains("--type=")
+                && !lower.contains("crashpad_handler")
+                && !lower.contains("helper") {
+                mainPids.append(pid)
+            } else if lower.contains("antigravity.app/contents/resources/bin/language_server") {
+                serverPids.append(pid)
+            }
+        }
+        return (mainPids, serverPids)
+    }
+
+    /// Gracefully terminates Antigravity Desktop + embedded language_server hub and waits until all exit.
+    public static func closeRunningAntigravityDesktop(timeoutSeconds: Double = 8.0) {
+        let found = findRunningAntigravityDesktopPIDs()
+        let allPids = found.mainPids + found.serverPids
+        guard !allPids.isEmpty else { return }
+
+        // 1. SIGTERM main app first so Electron shuts down cleanly
+        for pid in found.mainPids {
+            kill(pid, SIGTERM)
+        }
+        let gracefulDeadline = Date().addingTimeInterval(min(4.0, timeoutSeconds * 0.6))
+        while Date() < gracefulDeadline {
+            let remaining = findRunningAntigravityDesktopPIDs()
+            if remaining.mainPids.isEmpty && remaining.serverPids.isEmpty {
+                return
+            }
             Thread.sleep(forTimeInterval: 0.15)
         }
 
-        for app in running where !app.isTerminated {
-            app.forceTerminate()
+        // 2. SIGTERM any leftover language_server or main processes
+        let stillAlive = findRunningAntigravityDesktopPIDs()
+        for pid in stillAlive.mainPids + stillAlive.serverPids {
+            kill(pid, SIGTERM)
         }
+        let secondDeadline = Date().addingTimeInterval(2.0)
+        while Date() < secondDeadline {
+            let remaining = findRunningAntigravityDesktopPIDs()
+            if remaining.mainPids.isEmpty && remaining.serverPids.isEmpty {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+
+        // 3. SIGKILL stubborn stragglers so new account session never inherits old hub
+        let stubborn = findRunningAntigravityDesktopPIDs()
+        for pid in stubborn.mainPids + stubborn.serverPids {
+            kill(pid, SIGKILL)
+        }
+        Thread.sleep(forTimeInterval: 0.35)
     }
 
     public static func launchDesktop(launchPath: String, proxy: ResolvedProxy) throws {
@@ -124,10 +192,15 @@ public enum AntigravityLauncherService {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         var openArgs: [String] = []
 
-        // Inject proxy environment variables into the launched GUI app via `open --env KEY=VAL`
-        for (key, value) in ProxyResolver.environmentPairs(for: proxy) {
+        // Inject proxy environment variables cleanly via `open --env`
+        for (key, value) in ProxyResolver.desktopEnvironmentPairs(for: proxy) {
             openArgs.append("--env")
-            openArgs.append("\(key)=\(value)")
+            if value.isEmpty {
+                // macOS `open --env VAR` sets an empty/cleared value cleanly
+                openArgs.append(key)
+            } else {
+                openArgs.append("\(key)=\(value)")
+            }
         }
 
         openArgs.append("-n")
@@ -156,6 +229,15 @@ public enum AntigravityLauncherService {
             let err = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit \(process.terminationStatus)"
             throw LauncherError.launchFailed(err)
+        }
+
+        // Wait briefly to confirm Antigravity Desktop process actually appeared
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline {
+            if !findRunningAntigravityDesktopPIDs().mainPids.isEmpty {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.15)
         }
     }
 
@@ -241,7 +323,6 @@ public enum AntigravityLauncherService {
             )
 
         case .warp:
-            // Warp supports opening a working directory or running via temp .command script
             let tempScript = FileManager.default.temporaryDirectory
                 .appendingPathComponent("antigravity-cli-\(UUID().uuidString).command")
             let scriptBody = "#!/bin/zsh\n\(command)\n"

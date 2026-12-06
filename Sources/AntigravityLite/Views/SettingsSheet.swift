@@ -23,7 +23,7 @@ struct SettingsSheet: View {
             HStack {
                 Image(systemName: "gearshape.fill")
                     .font(.title3)
-                    .foregroundStyle(CockpitTheme.accentBlue)
+                    .foregroundStyle(StudioTheme.solar)
                 Text("设置")
                     .font(.headline)
                 Spacer()
@@ -146,7 +146,7 @@ struct SettingsSheet: View {
         }
         .padding(20)
         .frame(width: 580, height: 590)
-        .background(CockpitTheme.surfacePanel)
+        .background(StudioTheme.surface)
         .onAppear {
             desktopPath = viewModel.settings.desktopLaunchPath
             cliPath = viewModel.settings.cliLaunchPath
