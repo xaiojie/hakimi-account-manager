@@ -9,8 +9,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // Keep running in the macOS menu bar when main window is closed
         false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MihomoRuntimeService.shared.shutdownAll()
     }
 }
 
@@ -22,10 +25,10 @@ struct AntigravityLiteApp: App {
     var body: some Scene {
         Window("Antigravity Lite", id: "main") {
             MainView(viewModel: viewModel)
-                .frame(minWidth: 960, minHeight: 640)
+                .frame(minWidth: 980, minHeight: 660)
         }
         .windowStyle(.titleBar)
-        .defaultSize(width: 1120, height: 740)
+        .defaultSize(width: 1140, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("添加账号 (OAuth)...") {

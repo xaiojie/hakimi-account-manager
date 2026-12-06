@@ -18,10 +18,14 @@ public enum ProxyResolver {
         return trimmed
     }
 
+    /// Synchronous resolution (for non-Mihomo modes or unit tests).
     public static func resolve(account: AntigravityAccount, settings: AppSettings) -> ResolvedProxy {
         switch account.proxyConfig.mode {
         case .direct:
             return .direct
+        case .mihomoNode:
+            // Requires runtime Mihomo listener via `resolveLive(account:settings:binaryPath:)`
+            return .followSystem
         case .preset:
             if let presetId = account.proxyConfig.presetId,
                let preset = settings.proxyPresets.first(where: { $0.id == presetId }),
@@ -45,22 +49,98 @@ public enum ProxyResolver {
         }
     }
 
+    /// Async live resolution: starts/reuses a local Mihomo mixed-port listener when bound to a Mihomo subscription node!
+    public static func resolveLive(
+        account: AntigravityAccount,
+        settings: AppSettings,
+        mihomoBinaryPath: String?
+    ) async throws -> ResolvedProxy {
+        switch account.proxyConfig.mode {
+        case .direct:
+            return .direct
+
+        case .mihomoNode:
+            if let sourceId = account.proxyConfig.mihomoSourceId,
+               let nodeName = account.proxyConfig.mihomoNodeName,
+               let source = settings.mihomoSources.first(where: { $0.id == sourceId }) {
+                guard let binary = mihomoBinaryPath, !binary.isEmpty else {
+                    throw MihomoRuntimeError.engineMissing
+                }
+                let localURL = try await MihomoRuntimeService.shared.ensureLocalProxyURL(
+                    source: source,
+                    nodeName: nodeName,
+                    binaryPath: binary
+                )
+                return .proxyURL(localURL)
+            }
+            // Fallback to global if referenced source was deleted
+            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath)
+
+        case .followGlobal:
+            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath)
+
+        case .custom:
+            if let normalized = normalizeProxyURL(account.proxyConfig.customURL) {
+                return .proxyURL(normalized)
+            }
+            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath)
+
+        case .preset:
+            return resolve(account: account, settings: settings)
+        }
+    }
+
+    public static func resolveGlobalLive(
+        settings: AppSettings,
+        mihomoBinaryPath: String?
+    ) async throws -> ResolvedProxy {
+        if let sourceId = settings.globalMihomoSourceId,
+           let nodeName = settings.globalMihomoNodeName,
+           let source = settings.mihomoSources.first(where: { $0.id == sourceId }) {
+            guard let binary = mihomoBinaryPath, !binary.isEmpty else {
+                throw MihomoRuntimeError.engineMissing
+            }
+            let localURL = try await MihomoRuntimeService.shared.ensureLocalProxyURL(
+                source: source,
+                nodeName: nodeName,
+                binaryPath: binary
+            )
+            return .proxyURL(localURL)
+        }
+        if let global = normalizeProxyURL(settings.globalProxyURL) {
+            return .proxyURL(global)
+        }
+        return .followSystem
+    }
+
     public static func displayBadge(for account: AntigravityAccount, settings: AppSettings) -> String {
         switch account.proxyConfig.mode {
         case .direct:
             return "直连"
+        case .mihomoNode:
+            if let sourceId = account.proxyConfig.mihomoSourceId,
+               let nodeName = account.proxyConfig.mihomoNodeName,
+               let source = settings.mihomoSources.first(where: { $0.id == sourceId }) {
+                return "\(source.name) · \(nodeName)"
+            }
+            return "Mihomo 节点已失效"
         case .preset:
             if let presetId = account.proxyConfig.presetId,
                let preset = settings.proxyPresets.first(where: { $0.id == presetId }) {
                 return preset.name
             }
-            return "节点已删除(回退)"
+            return "预设已删除"
         case .custom:
             if let url = normalizeProxyURL(account.proxyConfig.customURL) {
                 return redactedDisplay(url)
             }
             return "系统默认"
         case .followGlobal:
+            if let sourceId = settings.globalMihomoSourceId,
+               let nodeName = settings.globalMihomoNodeName,
+               let source = settings.mihomoSources.first(where: { $0.id == sourceId }) {
+                return "全局: \(source.name) · \(nodeName)"
+            }
             if let global = normalizeProxyURL(settings.globalProxyURL) {
                 return "全局: \(redactedDisplay(global))"
             }
@@ -80,7 +160,6 @@ public enum ProxyResolver {
         return "\(scheme)://\(host)"
     }
 
-    /// Environment variables for CLI (`agy`), Electron Desktop (`open --env`), and child processes.
     public static func environmentPairs(for proxy: ResolvedProxy) -> [(String, String)] {
         switch proxy {
         case .followSystem:
@@ -113,7 +192,6 @@ public enum ProxyResolver {
         }
     }
 
-    /// Electron command-line args for Antigravity Desktop.
     public static func desktopLaunchArgs(for proxy: ResolvedProxy) -> [String] {
         switch proxy {
         case .followSystem:
@@ -121,8 +199,6 @@ public enum ProxyResolver {
         case .direct:
             return ["--no-proxy-server"]
         case .proxyURL(let url):
-            // Electron `--proxy-server` does not support embedded credentials directly cleanly;
-            // strip credentials for Chromium flag while keeping full URL in env vars.
             let sanitized = redactedDisplay(url).replacingOccurrences(of: "socks5h://", with: "socks5://")
             return [
                 "--proxy-server=\(sanitized)",
@@ -131,7 +207,6 @@ public enum ProxyResolver {
         }
     }
 
-    /// Build a `URLSessionConfiguration` honoring a resolved proxy for Google OAuth API calls.
     public static func makeSessionConfiguration(proxy: ResolvedProxy, timeout: TimeInterval = 20) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
@@ -166,14 +241,13 @@ public enum ProxyResolver {
         return config
     }
 
-    /// Quick TCP reachability latency test for a proxy URL (returns latency in ms).
     public static func testProxyLatency(rawURL: String, timeoutSeconds: Double = 4.0) async throws -> Int {
         guard let normalized = normalizeProxyURL(rawURL),
               let components = URLComponents(string: normalized),
               let host = components.host,
               let portInt = components.port,
               let port = NWEndpoint.Port(rawValue: UInt16(portInt)) else {
-            throw NSError(domain: "ProxyResolver", code: 1, userInfo: [NSLocalizedDescriptionKey: "代理地址格式无效（需包含协议、主机和端口，如 http://127.0.0.1:7890）"])
+            throw NSError(domain: "ProxyResolver", code: 1, userInfo: [NSLocalizedDescriptionKey: "代理地址格式无效"])
         }
 
         let start = Date()
@@ -187,7 +261,7 @@ public enum ProxyResolver {
             timer.setEventHandler {
                 if box.tryConsume() {
                     connection.cancel()
-                    continuation.resume(throwing: NSError(domain: "ProxyResolver", code: 2, userInfo: [NSLocalizedDescriptionKey: "代理连接超时 (\(Int(timeoutSeconds))s)"]))
+                    continuation.resume(throwing: NSError(domain: "ProxyResolver", code: 2, userInfo: [NSLocalizedDescriptionKey: "代理连接超时"]))
                 }
             }
             timer.resume()

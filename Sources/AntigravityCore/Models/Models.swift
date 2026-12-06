@@ -41,8 +41,8 @@ public struct TokenInfo: Codable, Equatable, Sendable {
 public struct QuotaBucket: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var displayName: String
-    public var window: String // "5h" or "weekly" or custom
-    public var percentage: Int // 0...100
+    public var window: String
+    public var percentage: Int
     public var remainingFraction: Double
     public var resetTime: String?
     public var isExhausted: Bool
@@ -67,12 +67,8 @@ public struct QuotaBucket: Codable, Equatable, Identifiable, Sendable {
 
     public var windowBadge: String {
         let lower = window.lowercased()
-        if lower.contains("5h") || lower.contains("five") {
-            return "5h"
-        }
-        if lower.contains("week") || lower.contains("7d") {
-            return "周"
-        }
+        if lower.contains("5h") || lower.contains("five") { return "5h" }
+        if lower.contains("week") || lower.contains("7d") { return "周" }
         return window
     }
 
@@ -84,7 +80,7 @@ public struct QuotaBucket: Codable, Equatable, Identifiable, Sendable {
 
 public struct QuotaGroup: Codable, Equatable, Identifiable, Sendable {
     public var id: String { name }
-    public var name: String // e.g. "Gemini", "Claude"
+    public var name: String
     public var description: String?
     public var buckets: [QuotaBucket]
 
@@ -117,12 +113,131 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
     }
 
     public var lowestPercentage: Int? {
-        let all = groups.flatMap(\.buckets).map(\.percentage)
-        return all.min()
+        groups.flatMap(\.buckets).map(\.percentage).min()
     }
 }
 
-// MARK: - Proxy Configuration
+// MARK: - Mihomo Proxy Sources & Nodes
+
+public struct SubscriptionTrafficUsage: Codable, Equatable, Hashable, Sendable {
+    public var uploadBytes: UInt64
+    public var downloadBytes: UInt64
+    public var totalBytes: UInt64
+    public var expireTimestamp: Int64? // seconds since epoch
+
+    public init(
+        uploadBytes: UInt64 = 0,
+        downloadBytes: UInt64 = 0,
+        totalBytes: UInt64 = 0,
+        expireTimestamp: Int64? = nil
+    ) {
+        self.uploadBytes = uploadBytes
+        self.downloadBytes = downloadBytes
+        self.totalBytes = totalBytes
+        self.expireTimestamp = expireTimestamp
+    }
+
+    public var usedBytes: UInt64 { uploadBytes + downloadBytes }
+
+    public var formattedUsageText: String? {
+        guard totalBytes > 0 || usedBytes > 0 else { return nil }
+        let usedMB = Double(usedBytes) / (1024.0 * 1024.0)
+        if totalBytes > 0 {
+            let totalMB = Double(totalBytes) / (1024.0 * 1024.0)
+            return String(format: "已用 %.1f MB / %.1f MB", usedMB, totalMB)
+        }
+        return String(format: "已用 %.1f MB", usedMB)
+    }
+
+    public var formattedExpireText: String? {
+        guard let expireTimestamp, expireTimestamp > 0 else { return nil }
+        let date = Date(timeIntervalSince1970: TimeInterval(expireTimestamp))
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return "到期 \(formatter.string(from: date))"
+    }
+}
+
+public struct MihomoNode: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public var id: String { name }
+    public var name: String
+    public var protocolType: String
+    public var isGroup: Bool
+    public var delayMs: Int?
+    public var lastTestedAt: Int64?
+
+    public init(
+        name: String,
+        protocolType: String,
+        isGroup: Bool = false,
+        delayMs: Int? = nil,
+        lastTestedAt: Int64? = nil
+    ) {
+        self.name = name
+        self.protocolType = protocolType
+        self.isGroup = isGroup
+        self.delayMs = delayMs
+        self.lastTestedAt = lastTestedAt
+    }
+}
+
+public enum MihomoSourceKind: String, Codable, Equatable, Hashable, Sendable {
+    case subscription
+    case pasted
+    case manual
+
+    public var displayLabel: String {
+        switch self {
+        case .subscription: return "订阅地址"
+        case .pasted: return "粘贴导入"
+        case .manual: return "手动节点"
+        }
+    }
+}
+
+public struct MihomoProxySource: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var kind: MihomoSourceKind
+    public var subscriptionURL: String?
+    /// Raw Clash/Mihomo YAML or JSON config snapshot (stripped of conflicting host ports/tun/dns at runtime).
+    public var rawConfigText: String
+    public var configIsJSON: Bool
+    public var nodes: [MihomoNode]
+    public var usage: SubscriptionTrafficUsage?
+    public var updatedAt: Int64
+    public var lastError: String?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        kind: MihomoSourceKind,
+        subscriptionURL: String? = nil,
+        rawConfigText: String,
+        configIsJSON: Bool = false,
+        nodes: [MihomoNode] = [],
+        usage: SubscriptionTrafficUsage? = nil,
+        updatedAt: Int64 = Int64(Date().timeIntervalSince1970),
+        lastError: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.subscriptionURL = subscriptionURL
+        self.rawConfigText = rawConfigText
+        self.configIsJSON = configIsJSON
+        self.nodes = nodes
+        self.usage = usage
+        self.updatedAt = updatedAt
+        self.lastError = lastError
+    }
+
+    public var leafNodes: [MihomoNode] {
+        nodes.filter { !$0.isGroup }
+    }
+}
+
+// MARK: - Legacy Proxy Preset & Account Proxy Binding
 
 public struct ProxyPreset: Codable, Equatable, Identifiable, Hashable, Sendable {
     public var id: UUID
@@ -139,32 +254,52 @@ public struct ProxyPreset: Codable, Equatable, Identifiable, Hashable, Sendable 
 public enum AccountProxyMode: String, Codable, CaseIterable, Sendable {
     case followGlobal
     case direct
-    case preset
+    case mihomoNode
     case custom
+    case preset // backward-compat with earlier saved state
+
+    public static var selectableModes: [AccountProxyMode] {
+        [.followGlobal, .mihomoNode, .direct, .custom]
+    }
 
     public var displayName: String {
         switch self {
         case .followGlobal: return "跟随全局"
         case .direct: return "强制直连"
-        case .preset: return "代理节点"
-        case .custom: return "自定义代理"
+        case .mihomoNode: return "Mihomo 节点"
+        case .custom: return "自定义地址"
+        case .preset: return "代理预设"
         }
     }
 }
 
 public struct AccountProxyConfig: Codable, Equatable, Hashable, Sendable {
     public var mode: AccountProxyMode
+    public var mihomoSourceId: UUID?
+    public var mihomoNodeName: String?
     public var presetId: UUID?
     public var customURL: String?
 
-    public init(mode: AccountProxyMode = .followGlobal, presetId: UUID? = nil, customURL: String? = nil) {
+    public init(
+        mode: AccountProxyMode = .followGlobal,
+        mihomoSourceId: UUID? = nil,
+        mihomoNodeName: String? = nil,
+        presetId: UUID? = nil,
+        customURL: String? = nil
+    ) {
         self.mode = mode
+        self.mihomoSourceId = mihomoSourceId
+        self.mihomoNodeName = mihomoNodeName
         self.presetId = presetId
         self.customURL = customURL
     }
 
     public static let followGlobal = AccountProxyConfig(mode: .followGlobal)
     public static let direct = AccountProxyConfig(mode: .direct)
+
+    public static func mihomo(sourceId: UUID, nodeName: String) -> AccountProxyConfig {
+        AccountProxyConfig(mode: .mihomoNode, mihomoSourceId: sourceId, mihomoNodeName: nodeName)
+    }
 }
 
 public enum ResolvedProxy: Equatable, Sendable {
@@ -287,15 +422,6 @@ public enum TerminalApp: String, Codable, CaseIterable, Identifiable, Sendable {
         case .warp: return "Warp"
         }
     }
-
-    public var bundleIdentifier: String {
-        switch self {
-        case .terminal: return "com.apple.Terminal"
-        case .iterm: return "com.googlecode.iterm2"
-        case .ghostty: return "com.mitchellh.ghostty"
-        case .warp: return "dev.warp.Warp-Stable"
-        }
-    }
 }
 
 public struct AppSettings: Codable, Equatable, Sendable {
@@ -305,6 +431,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var defaultClient: LaunchClient
     public var defaultTerminal: TerminalApp
     public var globalProxyURL: String
+    public var globalMihomoSourceId: UUID?
+    public var globalMihomoNodeName: String?
+    public var mihomoSources: [MihomoProxySource]
+    public var customMihomoBinaryPath: String
     public var proxyPresets: [ProxyPreset]
     public var autoRefreshMinutes: Int
 
@@ -315,6 +445,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         defaultClient: LaunchClient = .desktop,
         defaultTerminal: TerminalApp = .terminal,
         globalProxyURL: String = "",
+        globalMihomoSourceId: UUID? = nil,
+        globalMihomoNodeName: String? = nil,
+        mihomoSources: [MihomoProxySource] = [],
+        customMihomoBinaryPath: String = "",
         proxyPresets: [ProxyPreset] = [],
         autoRefreshMinutes: Int = 0
     ) {
@@ -324,8 +458,29 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.defaultClient = defaultClient
         self.defaultTerminal = defaultTerminal
         self.globalProxyURL = globalProxyURL
+        self.globalMihomoSourceId = globalMihomoSourceId
+        self.globalMihomoNodeName = globalMihomoNodeName
+        self.mihomoSources = mihomoSources
+        self.customMihomoBinaryPath = customMihomoBinaryPath
         self.proxyPresets = proxyPresets
         self.autoRefreshMinutes = autoRefreshMinutes
+    }
+
+    // Resilient decoding so existing v1 state.json migrates seamlessly
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        desktopLaunchPath = try c.decodeIfPresent(String.self, forKey: .desktopLaunchPath) ?? "/Applications/Antigravity.app/Contents/MacOS/Antigravity"
+        cliLaunchPath = try c.decodeIfPresent(String.self, forKey: .cliLaunchPath) ?? ""
+        cliWorkingDirectory = try c.decodeIfPresent(String.self, forKey: .cliWorkingDirectory) ?? ""
+        defaultClient = try c.decodeIfPresent(LaunchClient.self, forKey: .defaultClient) ?? .desktop
+        defaultTerminal = try c.decodeIfPresent(TerminalApp.self, forKey: .defaultTerminal) ?? .terminal
+        globalProxyURL = try c.decodeIfPresent(String.self, forKey: .globalProxyURL) ?? ""
+        globalMihomoSourceId = try c.decodeIfPresent(UUID.self, forKey: .globalMihomoSourceId)
+        globalMihomoNodeName = try c.decodeIfPresent(String.self, forKey: .globalMihomoNodeName)
+        mihomoSources = try c.decodeIfPresent([MihomoProxySource].self, forKey: .mihomoSources) ?? []
+        customMihomoBinaryPath = try c.decodeIfPresent(String.self, forKey: .customMihomoBinaryPath) ?? ""
+        proxyPresets = try c.decodeIfPresent([ProxyPreset].self, forKey: .proxyPresets) ?? []
+        autoRefreshMinutes = try c.decodeIfPresent(Int.self, forKey: .autoRefreshMinutes) ?? 0
     }
 }
 
@@ -371,12 +526,8 @@ public enum ISO8601DateParser {
         let days = delta / 86400
         let hours = (delta % 86400) / 3600
         let minutes = (delta % 3600) / 60
-        if days > 0 {
-            return "\(days)天 \(hours)小时"
-        }
-        if hours > 0 {
-            return "\(hours)小时 \(minutes)分"
-        }
+        if days > 0 { return "\(days)天 \(hours)小时" }
+        if hours > 0 { return "\(hours)小时 \(minutes)分" }
         return "\(max(1, minutes))分钟"
     }
 }

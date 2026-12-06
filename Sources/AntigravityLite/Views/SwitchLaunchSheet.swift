@@ -365,17 +365,20 @@ struct SwitchLaunchSheet: View {
     }
 
     private func copyCLICommand() {
-        do {
-            let cmd = try AntigravityLauncherService.buildCLILaunchCommand(
-                cliPath: cliPath,
-                workingDirectory: cliWorkingDir,
-                proxy: resolvedProxy
-            )
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(cmd, forType: .string)
-            pathStatusNote = "已复制 CLI 启动命令"
-        } catch {
-            pathStatusNote = error.localizedDescription
+        Task {
+            do {
+                let liveProxy = try await viewModel.resolveLiveProxy(for: account)
+                let cmd = try AntigravityLauncherService.buildCLILaunchCommand(
+                    cliPath: cliPath,
+                    workingDirectory: cliWorkingDir,
+                    proxy: liveProxy
+                )
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(cmd, forType: .string)
+                pathStatusNote = "已复制带代理的 CLI 启动命令"
+            } catch {
+                pathStatusNote = error.localizedDescription
+            }
         }
     }
 }

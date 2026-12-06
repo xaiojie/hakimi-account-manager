@@ -3,6 +3,13 @@ import AppKit
 import Foundation
 import Observation
 
+public enum MainSection: String, CaseIterable, Identifiable {
+    case accounts = "账号管理"
+    case proxy = "代理管理"
+
+    public var id: String { rawValue }
+}
+
 public enum AccountSortOption: String, CaseIterable, Identifiable {
     case defaultOrder = "默认排序"
     case emailAsc = "邮箱 A-Z"
@@ -26,10 +33,19 @@ public struct ToastMessage: Equatable, Identifiable {
 @MainActor
 @Observable
 public final class AppViewModel {
+    public var activeSection: MainSection = .accounts
     public var accounts: [AntigravityAccount] = []
     public var currentAccountId: String?
     public var systemActiveEmail: String?
     public var settings: AppSettings = AppSettings()
+
+    // Mihomo Kernel & Subscription State
+    public var mihomoStatus: MihomoEngineStatus = MihomoEngineStatus(isInstalled: false)
+    public var isDownloadingMihomo: Bool = false
+    public var mihomoDownloadProgress: Double = 0
+    public var isImportingProxySource: Bool = false
+    public var refreshingSourceIds: Set<UUID> = []
+    public var testingNodeKeys: Set<String> = [] // "\(sourceId)::\(nodeName)"
 
     // UI State
     public var searchText: String = ""
@@ -44,10 +60,10 @@ public final class AppViewModel {
     // Modal Presentation State
     public var switchSheetAccount: AntigravityAccount?
     public var editSheetAccount: AntigravityAccount?
-    public var oauthTargetAccount: AntigravityAccount? // nil = add new, non-nil = reauthorize
+    public var oauthTargetAccount: AntigravityAccount?
     public var showOAuthSheet: Bool = false
     public var showBatchProxySheet: Bool = false
-    public var showProxyPresetsSheet: Bool = false
+    public var showAddMihomoProxySheet: Bool = false
     public var showSettingsSheet: Bool = false
 
     // Active OAuth Session
@@ -69,6 +85,10 @@ public final class AppViewModel {
 
     public var hasCockpitImportAvailable: Bool {
         CockpitImporter.hasImportableAccounts()
+    }
+
+    public var hasCockpitProxyImportAvailable: Bool {
+        MihomoSubscriptionService.hasCockpitProxySources()
     }
 
     public var filteredAccounts: [AntigravityAccount] {
@@ -117,14 +137,14 @@ public final class AppViewModel {
     }
 
     public func isCurrent(_ account: AntigravityAccount) -> Bool {
-        if let currentAccountId, account.id == currentAccountId {
-            return true
-        }
+        if let currentAccountId, account.id == currentAccountId { return true }
         if let email = systemActiveEmail,
-           account.email.caseInsensitiveCompare(email) == .orderedSame {
-            return true
-        }
+           account.email.caseInsensitiveCompare(email) == .orderedSame { return true }
         return false
+    }
+
+    public func nodeTestKey(sourceId: UUID, nodeName: String) -> String {
+        "\(sourceId.uuidString)::\(nodeName)"
     }
 
     // MARK: - Load & Persist
@@ -135,7 +155,6 @@ public final class AppViewModel {
         self.currentAccountId = state.currentAccountId
         self.settings = state.settings
 
-        // Auto-detect missing Desktop / CLI paths on first load
         var settingsChanged = false
         if settings.desktopLaunchPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let detectedDesktop = AntigravityLauncherService.detectDesktopPath() {
@@ -149,6 +168,7 @@ public final class AppViewModel {
         }
 
         refreshSystemActiveEmail()
+        refreshMihomoStatus()
         if settingsChanged {
             persist()
         }
@@ -175,6 +195,255 @@ public final class AppViewModel {
         } catch {
             showToast("保存数据失败: \(error.localizedDescription)", isError: true)
         }
+    }
+
+    // MARK: - Mihomo Engine Management
+
+    public func refreshMihomoStatus() {
+        mihomoStatus = MihomoEngineManager.detectStatus(customPath: settings.customMihomoBinaryPath)
+    }
+
+    public func downloadMihomoKernel() async {
+        guard !isDownloadingMihomo else { return }
+        isDownloadingMihomo = true
+        mihomoDownloadProgress = 0.02
+        defer { isDownloadingMihomo = false }
+
+        do {
+            let status = try await MihomoEngineManager.downloadOfficialKernel { [weak self] prog in
+                Task { @MainActor in
+                    self?.mihomoDownloadProgress = prog
+                }
+            }
+            mihomoStatus = status
+            showToast("Mihomo \(status.version ?? MihomoEngineManager.pinnedVersion) 内核安装成功")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func importLocalMihomoKernel(from url: URL) {
+        do {
+            let status = try MihomoEngineManager.importLocalFile(from: url)
+            mihomoStatus = status
+            showToast("已导入本地 Mihomo \(status.version ?? "") 内核")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    // MARK: - Mihomo Subscriptions & Nodes
+
+    public func importCockpitProxySources() async {
+        guard let binary = mihomoStatus.binaryPath, mihomoStatus.isInstalled else {
+            showToast("请先安装或检测 Mihomo 内核", isError: true)
+            return
+        }
+        guard !isImportingProxySource else { return }
+        isImportingProxySource = true
+        defer { isImportingProxySource = false }
+
+        do {
+            let imported = try await MihomoSubscriptionService.importCockpitProxySources(binaryPath: binary)
+            var added = 0
+            var updated = 0
+            for src in imported {
+                if let idx = settings.mihomoSources.firstIndex(where: {
+                    ($0.subscriptionURL != nil && $0.subscriptionURL == src.subscriptionURL) || $0.name == src.name
+                }) {
+                    var merged = src
+                    merged.id = settings.mihomoSources[idx].id
+                    settings.mihomoSources[idx] = merged
+                    updated += 1
+                } else {
+                    settings.mihomoSources.append(src)
+                    added += 1
+                }
+            }
+            persist()
+            showToast("已从 Cockpit Tools 导入代理订阅：新增 \(added) 个，更新 \(updated) 个")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func addPastedOrSubscriptionProxy(input: String, customName: String?) async throws {
+        guard let binary = mihomoStatus.binaryPath, mihomoStatus.isInstalled else {
+            throw MihomoEngineError.binaryNotFound
+        }
+        isImportingProxySource = true
+        defer { isImportingProxySource = false }
+
+        let source = try await MihomoSubscriptionService.importFromPastedInput(
+            input,
+            customName: customName,
+            binaryPath: binary
+        )
+        settings.mihomoSources.append(source)
+        persist()
+        showToast("已导入「\(source.name)」（\(source.leafNodes.count) 个可用节点）")
+    }
+
+    public func addManualMihomoNode(
+        name: String,
+        protocolType: String,
+        host: String,
+        port: Int,
+        username: String?,
+        password: String?,
+        useTLS: Bool
+    ) async throws {
+        guard let binary = mihomoStatus.binaryPath, mihomoStatus.isInstalled else {
+            throw MihomoEngineError.binaryNotFound
+        }
+        isImportingProxySource = true
+        defer { isImportingProxySource = false }
+
+        let source = try await MihomoSubscriptionService.createManualNodeSource(
+            name: name,
+            protocolType: protocolType,
+            host: host,
+            port: port,
+            username: username,
+            password: password,
+            useTLS: useTLS,
+            binaryPath: binary
+        )
+        settings.mihomoSources.append(source)
+        persist()
+        showToast("已添加手动节点「\(source.name)」")
+    }
+
+    public func refreshMihomoSource(_ source: MihomoProxySource) async {
+        guard let url = source.subscriptionURL, !url.isEmpty else {
+            showToast("该代理不是订阅链接，无需远程更新", isError: true)
+            return
+        }
+        guard let binary = mihomoStatus.binaryPath, mihomoStatus.isInstalled else {
+            showToast("请先安装 Mihomo 内核", isError: true)
+            return
+        }
+        guard !refreshingSourceIds.contains(source.id) else { return }
+        refreshingSourceIds.insert(source.id)
+        defer { refreshingSourceIds.remove(source.id) }
+
+        do {
+            let refreshed = try await MihomoSubscriptionService.fetchSubscription(
+                urlString: url,
+                customName: source.name,
+                existingId: source.id,
+                binaryPath: binary
+            )
+            if let idx = settings.mihomoSources.firstIndex(where: { $0.id == source.id }) {
+                settings.mihomoSources[idx] = refreshed
+                MihomoRuntimeService.shared.stopSource(source.id)
+                persist()
+            }
+            showToast("已更新订阅「\(refreshed.name)」（\(refreshed.leafNodes.count) 个节点）")
+        } catch {
+            if let idx = settings.mihomoSources.firstIndex(where: { $0.id == source.id }) {
+                settings.mihomoSources[idx].lastError = error.localizedDescription
+                persist()
+            }
+            showToast("刷新订阅失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func deleteMihomoSource(_ source: MihomoProxySource) {
+        MihomoRuntimeService.shared.stopSource(source.id)
+        settings.mihomoSources.removeAll { $0.id == source.id }
+        if settings.globalMihomoSourceId == source.id {
+            settings.globalMihomoSourceId = nil
+            settings.globalMihomoNodeName = nil
+        }
+        for idx in accounts.indices where accounts[idx].proxyConfig.mihomoSourceId == source.id {
+            accounts[idx].proxyConfig = .followGlobal
+        }
+        persist()
+        showToast("已删除代理源「\(source.name)」")
+    }
+
+    public func testMihomoNodeDelay(source: MihomoProxySource, nodeName: String) async {
+        guard let binary = mihomoStatus.binaryPath, mihomoStatus.isInstalled else {
+            showToast("请先安装 Mihomo 内核", isError: true)
+            return
+        }
+        let key = nodeTestKey(sourceId: source.id, nodeName: nodeName)
+        guard !testingNodeKeys.contains(key) else { return }
+        testingNodeKeys.insert(key)
+        defer { testingNodeKeys.remove(key) }
+
+        do {
+            let ms = try await MihomoRuntimeService.shared.testNodeDelay(
+                source: source,
+                nodeName: nodeName,
+                binaryPath: binary
+            )
+            updateNodeDelay(sourceId: source.id, nodeName: nodeName, delayMs: ms)
+        } catch {
+            updateNodeDelay(sourceId: source.id, nodeName: nodeName, delayMs: -1)
+        }
+    }
+
+    public func testAllNodes(in source: MihomoProxySource) async {
+        guard mihomoStatus.binaryPath != nil, mihomoStatus.isInstalled else {
+            showToast("请先安装 Mihomo 内核", isError: true)
+            return
+        }
+        let targets = source.leafNodes
+        guard !targets.isEmpty else { return }
+
+        let maxConcurrency = 6
+        await withTaskGroup(of: Void.self) { group in
+            var iterator = targets.makeIterator()
+            for _ in 0..<min(maxConcurrency, targets.count) {
+                if let next = iterator.next() {
+                    group.addTask { [weak self] in
+                        await self?.testMihomoNodeDelay(source: source, nodeName: next.name)
+                    }
+                }
+            }
+            while await group.next() != nil {
+                if let next = iterator.next() {
+                    group.addTask { [weak self] in
+                        await self?.testMihomoNodeDelay(source: source, nodeName: next.name)
+                    }
+                }
+            }
+        }
+        showToast("已完成「\(source.name)」\(targets.count) 个节点测速")
+    }
+
+    private func updateNodeDelay(sourceId: UUID, nodeName: String, delayMs: Int) {
+        guard let sIdx = settings.mihomoSources.firstIndex(where: { $0.id == sourceId }),
+              let nIdx = settings.mihomoSources[sIdx].nodes.firstIndex(where: { $0.name == nodeName }) else {
+            return
+        }
+        settings.mihomoSources[sIdx].nodes[nIdx].delayMs = delayMs
+        settings.mihomoSources[sIdx].nodes[nIdx].lastTestedAt = Int64(Date().timeIntervalSince1970)
+        persist()
+    }
+
+    public func setGlobalMihomoNode(sourceId: UUID?, nodeName: String?) {
+        settings.globalMihomoSourceId = sourceId
+        settings.globalMihomoNodeName = nodeName
+        persist()
+        if let sourceId, let nodeName,
+           let src = settings.mihomoSources.first(where: { $0.id == sourceId }) {
+            showToast("已将全局默认代理设为：\(src.name) · \(nodeName)")
+        } else {
+            showToast("已清除全局默认 Mihomo 节点")
+        }
+    }
+
+    public func assignMihomoNode(sourceId: UUID, nodeName: String, toAccountIds targetIds: Set<String>) {
+        let count = AccountStore.applyBatchProxy(
+            accounts: &accounts,
+            targetIds: targetIds,
+            proxyConfig: .mihomo(sourceId: sourceId, nodeName: nodeName)
+        )
+        persist()
+        showToast("已将节点「\(nodeName)」分配给 \(count) 个账号")
     }
 
     // MARK: - Selection & Batch Operations
@@ -210,7 +479,7 @@ public final class AppViewModel {
         showToast("已为 \(count) 个账号统一分配代理配置")
     }
 
-    // MARK: - Import from Cockpit Tools
+    // MARK: - Import Accounts from Cockpit Tools
 
     public func importFromCockpitTools() {
         do {
@@ -224,21 +493,11 @@ public final class AppViewModel {
                 }) {
                     var existing = accounts[idx]
                     existing.token = incoming.token
-                    if existing.notes == nil || existing.notes?.isEmpty == true {
-                        existing.notes = incoming.notes
-                    }
-                    if existing.tags.isEmpty {
-                        existing.tags = incoming.tags
-                    }
-                    if existing.name == nil {
-                        existing.name = incoming.name
-                    }
-                    if existing.quota == nil {
-                        existing.quota = incoming.quota
-                    }
-                    if existing.subscriptionTier == nil {
-                        existing.subscriptionTier = incoming.subscriptionTier
-                    }
+                    if existing.notes == nil || existing.notes?.isEmpty == true { existing.notes = incoming.notes }
+                    if existing.tags.isEmpty { existing.tags = incoming.tags }
+                    if existing.name == nil { existing.name = incoming.name }
+                    if existing.quota == nil { existing.quota = incoming.quota }
+                    if existing.subscriptionTier == nil { existing.subscriptionTier = incoming.subscriptionTier }
                     existing.disabled = incoming.disabled
                     existing.disabledReason = incoming.disabledReason
                     accounts[idx] = existing
@@ -260,6 +519,22 @@ public final class AppViewModel {
         }
     }
 
+    // MARK: - Live Proxy Resolution Helper
+
+    public func resolveLiveProxy(for account: AntigravityAccount?) async throws -> ResolvedProxy {
+        if let account {
+            return try await ProxyResolver.resolveLive(
+                account: account,
+                settings: settings,
+                mihomoBinaryPath: mihomoStatus.binaryPath
+            )
+        }
+        return try await ProxyResolver.resolveGlobalLive(
+            settings: settings,
+            mihomoBinaryPath: mihomoStatus.binaryPath
+        )
+    }
+
     // MARK: - OAuth Add & In-Place Re-authorization
 
     public func beginOAuth(reauthorizeAccount: AntigravityAccount? = nil) {
@@ -275,22 +550,13 @@ public final class AppViewModel {
                 self.oauthSession = session
                 self.oauthBusy = false
 
-                let proxy: ResolvedProxy
-                if let reauthorizeAccount {
-                    proxy = ProxyResolver.resolve(account: reauthorizeAccount, settings: settings)
-                } else if let global = ProxyResolver.normalizeProxyURL(settings.globalProxyURL) {
-                    proxy = .proxyURL(global)
-                } else {
-                    proxy = .followSystem
-                }
-
-                // Automatically open in default browser (works seamlessly with Finicky!)
+                let proxy = (try? await resolveLiveProxy(for: reauthorizeAccount)) ?? .followSystem
                 NSWorkspace.shared.open(session.authURL)
 
                 let result = try await oauthService.waitForCallback(session: session, proxy: proxy)
                 handleOAuthSuccess(result)
             } catch OAuthError.cancelled {
-                // User closed sheet or switched to manual callback
+                // Cancelled by user
             } catch {
                 self.oauthBusy = false
                 self.oauthError = error.localizedDescription
@@ -303,17 +569,9 @@ public final class AppViewModel {
         oauthBusy = true
         oauthError = nil
 
-        let proxy: ResolvedProxy
-        if let target = oauthTargetAccount {
-            proxy = ProxyResolver.resolve(account: target, settings: settings)
-        } else if let global = ProxyResolver.normalizeProxyURL(settings.globalProxyURL) {
-            proxy = .proxyURL(global)
-        } else {
-            proxy = .followSystem
-        }
-
         Task {
             do {
+                let proxy = (try? await resolveLiveProxy(for: oauthTargetAccount)) ?? .followSystem
                 let result = try await oauthService.completeManually(input: input, session: session, proxy: proxy)
                 handleOAuthSuccess(result)
             } catch {
@@ -338,9 +596,7 @@ public final class AppViewModel {
         if let target = oauthTargetAccount,
            let idx = accounts.firstIndex(where: { $0.id == target.id }) {
             accounts[idx].token = result.token
-            if let name = result.name, !name.isEmpty {
-                accounts[idx].name = name
-            }
+            if let name = result.name, !name.isEmpty { accounts[idx].name = name }
             accounts[idx].disabled = false
             accounts[idx].disabledReason = nil
             accounts[idx].quotaError = nil
@@ -351,9 +607,7 @@ public final class AppViewModel {
             $0.email.caseInsensitiveCompare(result.email) == .orderedSame
         }) {
             accounts[idx].token = result.token
-            if let name = result.name, !name.isEmpty {
-                accounts[idx].name = name
-            }
+            if let name = result.name, !name.isEmpty { accounts[idx].name = name }
             accounts[idx].disabled = false
             accounts[idx].disabledReason = nil
             accounts[idx].quotaError = nil
@@ -379,7 +633,6 @@ public final class AppViewModel {
         oauthError = nil
         showOAuthSheet = false
 
-        // Trigger a fresh quota query automatically after login/re-auth
         if let acc = accounts.first(where: { $0.id == targetAccountId }) {
             Task { await refreshQuota(for: acc) }
         }
@@ -396,10 +649,15 @@ public final class AppViewModel {
         isSwitching = true
         defer { isSwitching = false }
 
-        let proxy = ProxyResolver.resolve(account: account, settings: settings)
-        var workingAccount = account
+        let proxy: ResolvedProxy
+        do {
+            proxy = try await resolveLiveProxy(for: account)
+        } catch {
+            showToast("启动 Mihomo 代理隧道失败：\(error.localizedDescription)", isError: true)
+            return
+        }
 
-        // Refresh access token if expired or expiring within 3 minutes
+        var workingAccount = account
         if workingAccount.token.isExpiredOrExpiringSoon {
             do {
                 let renewed = try await oauthService.refreshAccessToken(for: workingAccount, proxy: proxy)
@@ -466,10 +724,9 @@ public final class AppViewModel {
         refreshingAccountIds.insert(account.id)
         defer { refreshingAccountIds.remove(account.id) }
 
-        let proxy = ProxyResolver.resolve(account: account, settings: settings)
         let cliPath = settings.cliLaunchPath
-
         do {
+            let proxy = try await resolveLiveProxy(for: account)
             let result = try await AgyQuotaService.fetchQuota(for: account, cliPath: cliPath, proxy: proxy)
             if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
                 accounts[idx].quota = result.quota
@@ -504,7 +761,6 @@ public final class AppViewModel {
         isRefreshingAll = true
         defer { isRefreshingAll = false }
 
-        // Bounded concurrency (max 3 simultaneous `agy` processes)
         let maxConcurrency = 3
         await withTaskGroup(of: Void.self) { group in
             var iterator = targets.makeIterator()
@@ -523,11 +779,10 @@ public final class AppViewModel {
                 }
             }
         }
-
         showToast("已完成 \(targets.count) 个账号的配额刷新")
     }
 
-    // MARK: - Account CRUD
+    // MARK: - Account CRUD & Settings
 
     public func updateAccount(_ updated: AntigravityAccount) {
         if let idx = accounts.firstIndex(where: { $0.id == updated.id }) {
@@ -540,9 +795,7 @@ public final class AppViewModel {
     public func deleteAccount(_ account: AntigravityAccount) {
         accounts.removeAll { $0.id == account.id }
         selectedAccountIds.remove(account.id)
-        if currentAccountId == account.id {
-            currentAccountId = nil
-        }
+        if currentAccountId == account.id { currentAccountId = nil }
         persist()
         showToast("已删除账号：\(account.email)")
     }
@@ -550,10 +803,9 @@ public final class AppViewModel {
     public func updateSettings(_ newSettings: AppSettings) {
         settings = newSettings
         persist()
+        refreshMihomoStatus()
         scheduleAutoRefreshIfNeeded()
     }
-
-    // MARK: - Auto Refresh Timer & Toasts
 
     private func scheduleAutoRefreshIfNeeded() {
         autoRefreshTask?.cancel()
@@ -573,9 +825,7 @@ public final class AppViewModel {
         toast = ToastMessage(text: text, isError: isError)
         toastTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(isError ? 5 : 3))
-            if !Task.isCancelled {
-                self?.toast = nil
-            }
+            if !Task.isCancelled { self?.toast = nil }
         }
     }
 }

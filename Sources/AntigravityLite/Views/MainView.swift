@@ -13,12 +13,11 @@ struct MainView: View {
             VStack(spacing: 0) {
                 headerBar
                 Divider()
-                actionFilterBar
-                if !viewModel.selectedAccountIds.isEmpty {
-                    batchSelectionBar
+                if viewModel.activeSection == .accounts {
+                    accountsSection
+                } else {
+                    MihomoProxyManagerView(viewModel: viewModel)
                 }
-                Divider()
-                contentBody
             }
 
             if let toast = viewModel.toast {
@@ -41,8 +40,8 @@ struct MainView: View {
         .sheet(isPresented: $viewModel.showBatchProxySheet) {
             BatchProxySheet(viewModel: viewModel)
         }
-        .sheet(isPresented: $viewModel.showProxyPresetsSheet) {
-            ProxyPresetsSheet(viewModel: viewModel)
+        .sheet(isPresented: $viewModel.showAddMihomoProxySheet) {
+            AddMihomoProxySheet(viewModel: viewModel)
         }
         .sheet(isPresented: $viewModel.showSettingsSheet) {
             SettingsSheet(viewModel: viewModel)
@@ -64,64 +63,90 @@ struct MainView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Antigravity Lite")
-                        .font(.system(size: 16, weight: .bold))
-                    HStack(spacing: 8) {
-                        Text("共 \(viewModel.accounts.count) 个账号")
+                        .font(.system(size: 15.5, weight: .bold))
+                    HStack(spacing: 6) {
+                        Text("\(viewModel.accounts.count) 账号")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if let active = viewModel.currentAccount {
-                            Text("·")
-                                .foregroundStyle(.tertiary)
-                            Label("当前: \(active.email)", systemImage: "checkmark.circle.fill")
+                            Text("·").foregroundStyle(.tertiary)
+                            Text(active.email)
                                 .font(.caption)
                                 .foregroundStyle(.green)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                     }
                 }
             }
 
+            // Primary Navigation: 账号管理 | 代理管理 (Mihomo)
+            HStack(spacing: 4) {
+                navTabButton(.accounts, icon: "person.2.fill", badge: nil)
+                navTabButton(
+                    .proxy,
+                    icon: "network",
+                    badge: viewModel.mihomoStatus.isInstalled ? "Mihomo" : "未装内核"
+                )
+            }
+            .padding(3)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.08)))
+
             Spacer()
 
             HStack(spacing: 8) {
-                if viewModel.hasCockpitImportAvailable {
+                if viewModel.activeSection == .accounts {
+                    if viewModel.hasCockpitImportAvailable {
+                        Button {
+                            viewModel.importFromCockpitTools()
+                        } label: {
+                            Label("导入 Cockpit 账号", systemImage: "square.and.arrow.down")
+                        }
+                        .buttonStyle(.bordered)
+                        .help("从 ~/.antigravity_cockpit 只读导入现有 Antigravity 账号，无需重新登录")
+                    }
+
                     Button {
-                        viewModel.importFromCockpitTools()
+                        Task { await viewModel.refreshAllQuotas() }
                     } label: {
-                        Label("导入 Cockpit 账号", systemImage: "square.and.arrow.down")
+                        if viewModel.isRefreshingAll {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("刷新中...")
+                            }
+                        } else {
+                            Label("刷新全部", systemImage: "arrow.clockwise")
+                        }
                     }
                     .buttonStyle(.bordered)
-                    .help("从 ~/.antigravity_cockpit 只读导入现有 Antigravity 账号，无需重新登录")
-                }
+                    .disabled(viewModel.isRefreshingAll || viewModel.accounts.isEmpty)
 
-                Button {
-                    viewModel.showProxyPresetsSheet = true
-                } label: {
-                    Label("代理管理", systemImage: "network")
-                }
-                .buttonStyle(.bordered)
-
-                Button {
-                    Task { await viewModel.refreshAllQuotas() }
-                } label: {
-                    if viewModel.isRefreshingAll {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("刷新中...")
-                        }
-                    } else {
-                        Label("刷新全部", systemImage: "arrow.clockwise")
+                    Button {
+                        viewModel.beginOAuth(reauthorizeAccount: nil)
+                    } label: {
+                        Label("添加账号", systemImage: "plus")
                     }
-                }
-                .buttonStyle(.bordered)
-                .disabled(viewModel.isRefreshingAll || viewModel.accounts.isEmpty)
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    if viewModel.hasCockpitProxyImportAvailable {
+                        Button {
+                            Task { await viewModel.importCockpitProxySources() }
+                        } label: {
+                            Label("导入 Cockpit 订阅", systemImage: "square.and.arrow.down")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(viewModel.isImportingProxySource || !viewModel.mihomoStatus.isInstalled)
+                    }
 
-                Button {
-                    viewModel.beginOAuth(reauthorizeAccount: nil)
-                } label: {
-                    Label("添加账号", systemImage: "plus")
+                    Button {
+                        viewModel.showAddMihomoProxySheet = true
+                    } label: {
+                        Label("添加代理", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!viewModel.mihomoStatus.isInstalled)
                 }
-                .buttonStyle(.borderedProminent)
 
                 Button {
                     viewModel.showSettingsSheet = true
@@ -129,15 +154,59 @@ struct MainView: View {
                     Image(systemName: "gearshape")
                 }
                 .buttonStyle(.bordered)
-                .help("设置启动路径与全局代理")
+                .help("设置启动路径与全局选项")
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
         .background(.bar)
     }
 
-    // MARK: - Search, Select All & Sort Bar
+    private func navTabButton(_ section: MainSection, icon: String, badge: String?) -> some View {
+        let active = viewModel.activeSection == section
+        return Button {
+            viewModel.activeSection = section
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(section.rawValue)
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            (viewModel.mihomoStatus.isInstalled ? Color.green : Color.orange).opacity(0.18),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(viewModel.mihomoStatus.isInstalled ? .green : .orange)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                active ? Color.accentColor.opacity(0.16) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .foregroundStyle(active ? Color.accentColor : .secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Accounts Section
+
+    private var accountsSection: some View {
+        VStack(spacing: 0) {
+            actionFilterBar
+            if !viewModel.selectedAccountIds.isEmpty {
+                batchSelectionBar
+            }
+            Divider()
+            contentBody
+        }
+    }
 
     private var actionFilterBar: some View {
         HStack(spacing: 12) {
@@ -160,11 +229,8 @@ struct MainView: View {
                 TextField("搜索邮箱、备注或标签...", text: $viewModel.searchText)
                     .textFieldStyle(.plain)
                 if !viewModel.searchText.isEmpty {
-                    Button {
-                        viewModel.searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                    Button { viewModel.searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -196,8 +262,6 @@ struct MainView: View {
         .padding(.vertical, 9)
         .background(Color(nsColor: .windowBackgroundColor))
     }
-
-    // MARK: - Batch Action Bar
 
     private var batchSelectionBar: some View {
         HStack(spacing: 12) {
@@ -236,8 +300,6 @@ struct MainView: View {
         .background(Color.accentColor.opacity(0.08))
     }
 
-    // MARK: - Main Content Area
-
     @ViewBuilder
     private var contentBody: some View {
         if viewModel.accounts.isEmpty {
@@ -249,10 +311,8 @@ struct MainView: View {
                     .foregroundStyle(.secondary)
                 Text("未找到匹配的账号")
                     .font(.headline)
-                Button("清空搜索条件") {
-                    viewModel.searchText = ""
-                }
-                .buttonStyle(.bordered)
+                Button("清空搜索条件") { viewModel.searchText = "" }
+                    .buttonStyle(.bordered)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -284,11 +344,11 @@ struct MainView: View {
                 .foregroundStyle(.blue.gradient)
             Text("欢迎使用 Antigravity Lite")
                 .font(.title2.bold())
-            Text("纯原生 macOS 轻量版 Antigravity 账号管理器，支持桌面端与 CLI (agy) 切号启动、配额刷新与批量代理。")
+            Text("纯原生 macOS 轻量版 Antigravity 账号管理器，内置 Mihomo 订阅代理内核，支持桌面端与 CLI (agy) 切号启动与配额刷新。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 460)
+                .frame(maxWidth: 480)
 
             HStack(spacing: 12) {
                 if viewModel.hasCockpitImportAvailable {

@@ -188,4 +188,80 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertEqual(LaunchClient.allCases, [.desktop, .cli])
         XCTAssertFalse(LaunchClient.allCases.map(\.title).contains(where: { $0.contains("IDE") }))
     }
+
+    func testMihomoSubscriptionHeaderAndURIParsing() throws {
+        let usage = MihomoSubscriptionService.parseSubscriptionUserinfoHeader(
+            "upload=104857600; download=209715200; total=1073741824; expire=1796626500"
+        )
+        XCTAssertNotNil(usage)
+        XCTAssertEqual(usage?.usedBytes, 314_572_800)
+        XCTAssertEqual(usage?.totalBytes, 1_073_741_824)
+        XCTAssertEqual(usage?.formattedUsageText, "已用 300.0 MB / 1024.0 MB")
+
+        let filename = MihomoSubscriptionService.parseFilenameFromContentDisposition(
+            "attachment; filename*=UTF-8''%E8%8B%8F%E8%8F%B2%E5%AE%B6%E5%AE%BD.yaml"
+        )
+        XCTAssertEqual(filename, "苏菲家宽")
+
+        let vless = MihomoSubscriptionService.parseProxyURI(
+            "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=reality&sni=www.apple.com&pbk=pub123&sid=ab#US-Home",
+            fallbackIndex: 1
+        )
+        XCTAssertEqual(vless?["type"] as? String, "vless")
+        XCTAssertEqual(vless?["name"] as? String, "US-Home")
+        XCTAssertEqual((vless?["reality-opts"] as? [String: Any])?["public-key"] as? String, "pub123")
+
+        let hy2 = MihomoSubscriptionService.parseProxyURI(
+            "hy2://pass123@hy.example.com:8443?sni=hy.example.com#HY2-US",
+            fallbackIndex: 2
+        )
+        XCTAssertEqual(hy2?["type"] as? String, "hysteria2")
+        XCTAssertEqual(hy2?["port"] as? Int, 8443)
+    }
+
+    func testMihomoYAMLSanitizerAndControllerParsing() throws {
+        let rawYAML = """
+        mixed-port: 7890
+        tun:
+          enable: true
+        dns:
+          enable: true
+          nameserver:
+            - 1.1.1.1
+        proxies:
+          - name: "US-01"
+            type: vless
+            server: 1.2.3.4
+            port: 443
+        rules:
+          - MATCH,PROXY
+        """
+        let configData = try MihomoRuntimeService.buildRuntimeConfig(
+            rawConfigText: rawYAML,
+            isJSON: false,
+            controllerPort: 45100,
+            secret: "sec123",
+            nodeListeners: [(nodeName: "US-01", port: 45101)]
+        )
+        let rendered = String(data: configData, encoding: .utf8) ?? ""
+        XCTAssertTrue(rendered.contains("external-controller: \"127.0.0.1:45100\""))
+        XCTAssertTrue(rendered.contains("port: 45101"))
+        XCTAssertTrue(rendered.contains("proxy: \"US-01\""))
+        XCTAssertTrue(rendered.contains("server: 1.2.3.4"))
+        XCTAssertFalse(rendered.contains("mixed-port: 7890"))
+
+        let controllerResp: [String: Any] = [
+            "proxies": [
+                "GLOBAL": ["type": "Selector", "all": ["DIRECT", "US-01", "JP-01", "Auto"]],
+                "DIRECT": ["type": "Direct"],
+                "REJECT": ["type": "Reject"],
+                "US-01": ["type": "Vless"],
+                "JP-01": ["type": "Trojan"],
+                "Auto": ["type": "URLTest"]
+            ]
+        ]
+        let parsed = MihomoRuntimeService.parseControllerProxiesResponse(controllerResp)
+        XCTAssertEqual(parsed.map(\.name), ["US-01", "JP-01", "Auto"])
+        XCTAssertEqual(parsed.filter { !$0.isGroup }.count, 2)
+    }
 }
