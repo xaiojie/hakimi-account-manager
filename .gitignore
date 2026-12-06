@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+build/
+dist/
+*.xcodeproj/
+*.xcworkspace/
+.DS_Store
+*.app/
