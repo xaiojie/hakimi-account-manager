@@ -5,7 +5,7 @@ import Observation
 
 public enum MainSection: String, CaseIterable, Identifiable {
     case accounts = "账号管理"
-    case proxy = "代理管理"
+    case proxy = "代理"
     case twoFactor = "2FA 验证"
     case plugins = "插件管理"
 

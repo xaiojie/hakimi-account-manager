@@ -18,7 +18,10 @@ let package = Package(
         .executableTarget(
             name: "AntigravityLite",
             dependencies: ["AntigravityCore"],
-            path: "Sources/AntigravityLite"
+            path: "Sources/AntigravityLite",
+            resources: [
+                .copy("Resources")
+            ]
         ),
         .testTarget(
             name: "AntigravityCoreTests",

@@ -71,10 +71,10 @@ struct MihomoProxyManagerView: View {
                     .foregroundStyle(StudioTheme.solar)
             }
             VStack(alignment: .leading, spacing: 2.5) {
-                Text("Mihomo 代理中心")
+                Text("代理中心")
                     .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(StudioTheme.inkPrimary)
-                Text("管理 Mihomo 订阅内核、按分组浏览节点、真实测速与账号出口绑定。")
+                Text("管理代理订阅与 Mihomo 内核、按分组浏览节点、真实测速与账号出口绑定。")
                     .font(.caption)
                     .foregroundStyle(StudioTheme.inkSecondary)
             }

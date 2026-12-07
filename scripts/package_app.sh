@@ -35,6 +35,12 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$BUNDLE_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$BUNDLE_NAME"
 
+# Bundle built-in default wallpaper if present
+DEFAULT_WALLPAPER="$ROOT_DIR/Sources/AntigravityLite/Resources/default-wallpaper.jpg"
+if [[ -f "$DEFAULT_WALLPAPER" ]]; then
+  cp "$DEFAULT_WALLPAPER" "$APP_BUNDLE/Contents/Resources/default-wallpaper.jpg"
+fi
+
 # Generate bespoke Obsidian + Solar Tangerine Orbital Prism macOS .icns icon
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 rm -rf "$ICONSET_DIR"
@@ -283,10 +289,208 @@ if [[ "$MAKE_RELEASE_ASSETS" == "1" ]]; then
   echo "==> Creating release ZIP: $ZIP_NAME"
   ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$REL_DIR/$ZIP_NAME"
 
-  echo "==> Creating release DMG: $DMG_NAME"
+  echo "==> Creating styled macOS installer DMG: $DMG_NAME"
   cp -R "$APP_BUNDLE" "$DMG_STAGE/"
   ln -s /Applications "$DMG_STAGE/Applications"
-  hdiutil create -volname "${APP_NAME} v${CLEAN_VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$REL_DIR/$DMG_NAME"
+  mkdir -p "$DMG_STAGE/.background"
+
+  # Render bespoke 660x420 @2x Retina DMG drag-to-install guide background
+  BG_PNG="$DMG_STAGE/.background/background.png"
+  swift - "$BG_PNG" "$CLEAN_VERSION" <<'DMGSWIFT'
+import AppKit
+import CoreGraphics
+import Foundation
+
+let outPath = CommandLine.arguments[1]
+let versionStr = "v" + CommandLine.arguments[2]
+let logicalW: CGFloat = 660
+let logicalH: CGFloat = 420
+let scale: CGFloat = 2
+let pxW = Int(logicalW * scale)
+let pxH = Int(logicalH * scale)
+
+let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: pxW,
+    pixelsHigh: pxH,
+    bitsPerSample: 8,
+    samplesPerPixel: 4,
+    hasAlpha: true,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+)!
+rep.size = NSSize(width: logicalW, height: logicalH)
+
+NSGraphicsContext.saveGraphicsState()
+let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+NSGraphicsContext.current = ctx
+let cg = ctx.cgContext
+cg.setAllowsAntialiasing(true)
+cg.setShouldAntialias(true)
+
+let fullRect = NSRect(x: 0, y: 0, width: logicalW, height: logicalH)
+
+// 1. Deep warm carbon gradient background
+let bgGrad = NSGradient(
+    starting: NSColor(calibratedRed: 0.095, green: 0.095, blue: 0.112, alpha: 1.0),
+    ending: NSColor(calibratedRed: 0.045, green: 0.045, blue: 0.056, alpha: 1.0)
+)!
+bgGrad.draw(in: fullRect, angle: -90)
+
+// 2. Ambient solar + mint glows behind drop zones
+let cs = CGColorSpaceCreateDeviceRGB()
+let solarGlow = CGGradient(
+    colorsSpace: cs,
+    colors: [
+        NSColor(calibratedRed: 1.0, green: 0.44, blue: 0.19, alpha: 0.20).cgColor,
+        NSColor.clear.cgColor
+    ] as CFArray,
+    locations: [0.0, 1.0]
+)!
+cg.drawRadialGradient(
+    solarGlow,
+    startCenter: CGPoint(x: 175, y: 205),
+    startRadius: 0,
+    endCenter: CGPoint(x: 175, y: 205),
+    endRadius: 170,
+    options: []
+)
+
+let mintGlow = CGGradient(
+    colorsSpace: cs,
+    colors: [
+        NSColor(calibratedRed: 0.18, green: 0.83, blue: 0.66, alpha: 0.18).cgColor,
+        NSColor.clear.cgColor
+    ] as CFArray,
+    locations: [0.0, 1.0]
+)!
+cg.drawRadialGradient(
+    mintGlow,
+    startCenter: CGPoint(x: 485, y: 205),
+    startRadius: 0,
+    endCenter: CGPoint(x: 485, y: 205),
+    endRadius: 170,
+    options: []
+)
+
+// 3. Soft rounded icon pedestals (left: App, right: Applications drop target)
+let leftSlot = NSBezierPath(roundedRect: NSRect(x: 92, y: 122, width: 166, height: 166), xRadius: 24, yRadius: 24)
+NSColor.white.withAlphaComponent(0.035).setFill()
+leftSlot.fill()
+NSColor.white.withAlphaComponent(0.11).setStroke()
+leftSlot.lineWidth = 1.0
+leftSlot.stroke()
+
+let rightSlot = NSBezierPath(roundedRect: NSRect(x: 402, y: 122, width: 166, height: 166), xRadius: 24, yRadius: 24)
+NSColor(calibratedRed: 0.18, green: 0.83, blue: 0.66, alpha: 0.05).setFill()
+rightSlot.fill()
+NSColor(calibratedRed: 0.18, green: 0.83, blue: 0.66, alpha: 0.35).setStroke()
+rightSlot.lineWidth = 1.5
+let dash: [CGFloat] = [6, 5]
+rightSlot.setLineDash(dash, count: 2, phase: 0)
+rightSlot.stroke()
+
+// 4. Sleek solar-amber drag arrow connecting left -> right
+let arrowY: CGFloat = 208
+let arrowShaft = NSBezierPath()
+arrowShaft.move(to: NSPoint(x: 282, y: arrowY))
+arrowShaft.line(to: NSPoint(x: 368, y: arrowY))
+arrowShaft.lineWidth = 4.0
+arrowShaft.lineCapStyle = .round
+NSColor(calibratedRed: 1.0, green: 0.56, blue: 0.20, alpha: 0.95).setStroke()
+arrowShaft.stroke()
+
+let arrowHead = NSBezierPath()
+arrowHead.move(to: NSPoint(x: 356, y: arrowY + 12))
+arrowHead.line(to: NSPoint(x: 374, y: arrowY))
+arrowHead.line(to: NSPoint(x: 356, y: arrowY - 12))
+arrowHead.lineWidth = 4.0
+arrowHead.lineCapStyle = .round
+arrowHead.lineJoinStyle = .round
+NSColor(calibratedRed: 0.98, green: 0.68, blue: 0.18, alpha: 1.0).setStroke()
+arrowHead.stroke()
+
+let dragHintStyle = NSMutableParagraphStyle()
+dragHintStyle.alignment = .center
+let dragHintAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+    .foregroundColor: NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.28, alpha: 0.95),
+    .paragraphStyle: dragHintStyle
+]
+NSString(string: "拖入安装").draw(in: NSRect(x: 270, y: 170, width: 120, height: 20), withAttributes: dragHintAttrs)
+
+// 5. Header Title & Subtitle (Cocoa coords: y=0 is bottom, so top is near 420)
+let titleStyle = NSMutableParagraphStyle()
+titleStyle.alignment = .center
+let titleAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 21, weight: .bold),
+    .foregroundColor: NSColor(calibratedWhite: 0.98, alpha: 1.0),
+    .paragraphStyle: titleStyle
+]
+NSString(string: "哈基米账号管理助手  \(versionStr)").draw(in: NSRect(x: 40, y: 358, width: logicalW - 80, height: 32), withAttributes: titleAttrs)
+
+let subAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+    .foregroundColor: NSColor(calibratedWhite: 0.78, alpha: 1.0),
+    .paragraphStyle: titleStyle
+]
+NSString(string: "将左侧应用图标拖动到右侧 Applications 文件夹即可完成安装").draw(in: NSRect(x: 40, y: 328, width: logicalW - 80, height: 22), withAttributes: subAttrs)
+
+// 6. Subtle bottom Gatekeeper & update tip
+let footerAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+    .foregroundColor: NSColor(calibratedWhite: 0.58, alpha: 1.0),
+    .paragraphStyle: titleStyle
+]
+NSString(string: "安装到 Applications 后即可在应用内自动检测并一键更新  ·  首次打开如遇提示请右键选择「打开」").draw(
+    in: NSRect(x: 30, y: 30, width: logicalW - 60, height: 20),
+    withAttributes: footerAttrs
+)
+
+NSGraphicsContext.restoreGraphicsState()
+let pngData = rep.representation(using: .png, properties: [:])!
+try! pngData.write(to: URL(fileURLWithPath: outPath))
+DMGSWIFT
+
+  RW_DMG="$BUILD_DIR/temp-rw.dmg"
+  VOL_NAME="${APP_NAME} v${CLEAN_VERSION}"
+  rm -f "$RW_DMG" "$REL_DIR/$DMG_NAME"
+  hdiutil create -volname "$VOL_NAME" -srcfolder "$DMG_STAGE" -fs HFS+ -format UDRW -ov "$RW_DMG" >/dev/null
+
+  MOUNT_DIR="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+  if [[ -n "$MOUNT_DIR" && -d "$MOUNT_DIR" ]]; then
+    # Configure polished Finder icon view layout (graceful fallback on headless CI)
+    osascript <<APPLESCRIPT || true
+tell application "Finder"
+  tell disk "$VOL_NAME"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {200, 140, 860, 560}
+    set viewOptions to the icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 108
+    set text size of viewOptions to 13
+    set background picture of viewOptions to file ".background:background.png"
+    set position of item "${APP_NAME}.app" of container window to {175, 212}
+    set position of item "Applications" of container window to {485, 212}
+    close
+    open
+    update without registering applications
+    delay 1
+    close
+  end tell
+end tell
+APPLESCRIPT
+    sync
+    hdiutil detach "$MOUNT_DIR" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet || true
+  fi
+
+  hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$REL_DIR/$DMG_NAME" >/dev/null
+  rm -f "$RW_DMG" "$DMG_STAGE/.background/background.png"
   rm -rf "$DMG_STAGE"
 
   (cd "$REL_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS.txt)

@@ -40,7 +40,7 @@
 
 ---
 
-### 2. Mihomo 代理中心（分组二级选择 & 稳定回环路由）
+### 2. 代理中心（Mihomo 分组二级选择 & 稳定回环路由）
 
 内置独立 **Mihomo 代理内核管理**与自研 **`LocalProxyRouter`**，彻底隔离系统代理，确保 Antigravity 主进程与 `language_server` 稳定走对应出口：
 
@@ -48,7 +48,7 @@
 - **策略分组 → 成员节点二级管理**：自动过滤 `PASS-RULE` / `DIRECT` / `REJECT` 等控制项，完整解析 Clash/Mihomo 策略分组（`手动选择` / `自动测速` / `故障转移` / `负载均衡` / `链式代理`），支持分组标签快速切换、「默认 / 名称 / 延迟」三档排序、按组测速以及「分配代理」二级联动弹窗。
 - **灵活导入与批量绑定**：支持一键从 Cockpit Tools 只读导入订阅、粘贴订阅链接 / Clash YAML / 多协议节点 URI（`vless` / `vmess` / `trojan` / `ss` / `hy2` / `socks5` / `http`）及手动添加节点，可批量将指定出口统一分配给多个账号或设为全局默认。
 
-> ![Mihomo 分组代理中心](docs/screenshots/proxy-groups.png)
+> ![代理中心](docs/screenshots/proxy-groups.png)
 
 ---
 
@@ -79,8 +79,8 @@
 ### 5. 常驻菜单栏 & 自定义透明壁纸
 
 - **常驻菜单栏 & 自定义壁纸**：关闭主窗口后自动静默常驻菜单栏继续托管本地 Mihomo 代理；点击图标即可查看当前账号配额、实时代理端口连接数，一键启动 Antigravity / `agy` CLI 或快速切换账号。
-- **自定义壁纸与实时透明度调节**：支持自定义背景图片，通过右上角快捷透明度浮窗（或设置页）实时调节**壁纸不透明度（5%–100%）**与**卡片/顶栏不透明度（25%–100%）**，内置「通透 / 均衡 / 深邃」三档预设与低不透明度高对比深墨基底，零高斯模糊、窗口拖动丝滑流畅。
-- **应用内一键在线更新**：自动经由本地 Mihomo 代理检测 GitHub Releases 新版本，支持实时进度下载、SHA-256 完整性校验、原子备份替换（失败自动回滚）与自动重启，数据零丢失；配合仓库内 `.github/workflows/release.yml`，推送 `v*` 标签即可全自动云端测试并发布新版本。
+- **内置默认壁纸与实时透明度调节**：开箱自带高清默认壁纸，也支持自定义图片或一键切换纯黑模式；通过右上角快捷透明度浮窗（或设置页）实时调节**壁纸不透明度（5%–100%）**与**卡片/顶栏不透明度（25%–100%）**，内置「通透 / 均衡 / 深邃」三档预设与低不透明度高对比深墨基底，零高斯模糊、窗口拖动丝滑流畅。
+- **应用内一键在线更新**：启动后自动经由本地 Mihomo 代理检测 GitHub Releases 新版本并弹出更新选择窗口（支持「立即更新并重启 / 稍后提醒 / 跳过此版本」），内置实时进度下载、SHA-256 完整性校验、原子备份替换（失败自动回滚）与自动重启，数据零丢失；配合仓库内 `.github/workflows/release.yml`，推送 `v*` 标签即可全自动云端测试并发布新版本。
 
 <div align="center">
   <img src="docs/screenshots/menubar.png" alt="菜单栏快捷弹窗" width="360" />
@@ -93,8 +93,8 @@
 ### 方式一：直接下载预编译安装包（推荐）
 
 1. 前往 [GitHub Releases](https://github.com/xaiojie/hakimi-account-manager/releases) 下载最新版本的 macOS（Apple Silicon `arm64`）安装包：
-   - `HakimiAccountManager-v1.0.0-macos-arm64.dmg`（打开后拖入「应用程序」文件夹）
-   - 或 `HakimiAccountManager-v1.0.0-macos-arm64.zip`（解压后直接使用）
+   - `HakimiAccountManager-vX.Y.Z-macos-arm64.dmg`（打开后按窗口引导箭头，直接将左侧 **哈基米账号管理助手.app** 拖入右侧 `Applications` 文件夹即可安装）
+   - 或 `HakimiAccountManager-vX.Y.Z-macos-arm64.zip`（解压后直接使用）
 2. 可使用同版本附带的 `SHA256SUMS.txt` 校验文件完整性：
    ```bash
    shasum -a 256 -c SHA256SUMS.txt

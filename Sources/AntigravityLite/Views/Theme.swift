@@ -57,6 +57,19 @@ enum StudioTheme {
         return Color(red: r, green: g, blue: b).opacity(effectiveAlpha)
     }
 
+    /// Loads the built-in default wallpaper bundled in either the macOS `.app` or SwiftPM module resources.
+    static func loadDefaultWallpaper() -> NSImage? {
+        if let url = Bundle.main.url(forResource: "default-wallpaper", withExtension: "jpg"),
+           let img = NSImage(contentsOf: url) {
+            return img
+        }
+        if let url = Bundle.module.url(forResource: "default-wallpaper", withExtension: "jpg", subdirectory: "Resources"),
+           let img = NSImage(contentsOf: url) {
+            return img
+        }
+        return nil
+    }
+
     static func quotaColor(for percentage: Int) -> Color {
         if percentage >= 60 { return mint }
         if percentage >= 25 { return amber }

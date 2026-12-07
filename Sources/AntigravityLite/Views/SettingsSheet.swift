@@ -89,19 +89,32 @@ struct SettingsSheet: View {
                     settingsCard(title: "外观壁纸与透明度（静态 GPU 缓存，零拖动卡顿）") {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
-                                StudioTextInput(placeholder: "留空使用默认暖炭黑工作室渐变", text: $backgroundImagePath, monospaced: true)
+                                StudioTextInput(
+                                    placeholder: backgroundImagePath == "none" ? "纯色暗黑背景（无壁纸）" : "留空使用内置默认壁纸",
+                                    text: Binding(
+                                        get: { backgroundImagePath == "none" ? "" : backgroundImagePath },
+                                        set: { backgroundImagePath = $0 }
+                                    ),
+                                    monospaced: true
+                                )
                                 StudioSecondaryButton(title: "选择图片", compact: true) {
                                     chooseBackgroundImage()
                                 }
-                                if !backgroundImagePath.isEmpty {
-                                    StudioSecondaryButton(title: "清除", compact: true) {
+                                if backgroundImagePath != "" {
+                                    StudioSecondaryButton(title: "默认壁纸", compact: true) {
                                         backgroundImagePath = ""
                                         viewModel.settings.backgroundImagePath = ""
                                     }
                                 }
+                                if backgroundImagePath != "none" {
+                                    StudioSecondaryButton(title: "纯黑", compact: true) {
+                                        backgroundImagePath = "none"
+                                        viewModel.settings.backgroundImagePath = "none"
+                                    }
+                                }
                             }
 
-                            if !backgroundImagePath.isEmpty {
+                            if backgroundImagePath != "none" {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack {
                                         Text("背景壁纸不透明度")

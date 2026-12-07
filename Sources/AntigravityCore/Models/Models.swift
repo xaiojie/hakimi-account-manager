@@ -496,8 +496,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         proxyPresets: [ProxyPreset] = [],
         autoRefreshMinutes: Int = 0,
         backgroundImagePath: String = "",
-        backgroundOpacity: Double = 0.42,
-        cardOpacity: Double = 0.86,
+        backgroundOpacity: Double = 0.72,
+        cardOpacity: Double = 0.62,
         skippedUpdateVersion: String = ""
     ) {
         self.desktopLaunchPath = desktopLaunchPath
@@ -534,8 +534,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         proxyPresets = try c.decodeIfPresent([ProxyPreset].self, forKey: .proxyPresets) ?? []
         autoRefreshMinutes = try c.decodeIfPresent(Int.self, forKey: .autoRefreshMinutes) ?? 0
         backgroundImagePath = try c.decodeIfPresent(String.self, forKey: .backgroundImagePath) ?? ""
-        backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.42
-        cardOpacity = try c.decodeIfPresent(Double.self, forKey: .cardOpacity) ?? 0.86
+        backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.72
+        cardOpacity = try c.decodeIfPresent(Double.self, forKey: .cardOpacity) ?? 0.62
         skippedUpdateVersion = try c.decodeIfPresent(String.self, forKey: .skippedUpdateVersion) ?? ""
     }
 }

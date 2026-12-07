@@ -33,8 +33,6 @@ struct MainView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            backgroundLayer
-
             VStack(spacing: 0) {
                 topFloatingCommandBar
                 Rectangle()
@@ -59,6 +57,10 @@ struct MainView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .background {
+            backgroundLayer
+        }
+        .clipped()
         .foregroundStyle(StudioTheme.inkPrimary)
         .animation(.easeOut(duration: 0.16), value: viewModel.toast?.id)
         .onAppear { reloadBackgroundImageIfNeeded() }
@@ -131,6 +133,8 @@ struct MainView: View {
                 Image(nsImage: bg)
                     .resizable()
                     .scaledToFill()
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .clipped()
                     .opacity(max(0.05, min(1.0, viewModel.settings.backgroundOpacity)))
             }
         }
@@ -141,9 +145,15 @@ struct MainView: View {
 
     private func reloadBackgroundImageIfNeeded() {
         let path = viewModel.settings.backgroundImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard path != cachedBgPath else { return }
+        guard path != cachedBgPath || (path.isEmpty && cachedBgImage == nil) else { return }
         cachedBgPath = path
-        cachedBgImage = path.isEmpty ? nil : NSImage(contentsOfFile: path)
+        if path == "none" {
+            cachedBgImage = nil
+        } else if path.isEmpty {
+            cachedBgImage = StudioTheme.loadDefaultWallpaper()
+        } else {
+            cachedBgImage = NSImage(contentsOfFile: path) ?? StudioTheme.loadDefaultWallpaper()
+        }
     }
 
     // MARK: - Top Floating Command Header (Refined Translucent Studio Titlebar)
@@ -204,7 +214,7 @@ struct MainView: View {
                 )
                 capsuleTab(
                     section: .proxy,
-                    title: "Mihomo 代理",
+                    title: "代理",
                     icon: "dot.radiowaves.left.and.right",
                     badge: viewModel.mihomoStatus.isInstalled ? "\(viewModel.settings.mihomoSources.count)" : "未装"
                 )
@@ -418,7 +428,7 @@ struct MainView: View {
                 .foregroundStyle(StudioTheme.solar)
             }
 
-            if !viewModel.settings.backgroundImagePath.isEmpty {
+            if cachedBgImage != nil {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text("背景壁纸不透明度")
@@ -435,7 +445,7 @@ struct MainView: View {
                     .tint(StudioTheme.solar)
                 }
             } else {
-                Text("当前未设置背景图片，可在「设置」中选择自定义壁纸。")
+                Text("当前已关闭壁纸（纯色暗黑模式），可在「设置」中恢复默认壁纸或选择自定义图片。")
                     .font(.caption)
                     .foregroundStyle(StudioTheme.inkMuted)
             }

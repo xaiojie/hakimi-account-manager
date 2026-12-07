@@ -455,7 +455,7 @@ final class AntigravityCoreTests: XCTestCase {
         let legacySettingsJSON = #"{"desktopLaunchPath":"/Applications/Antigravity.app","backgroundOpacity":0.55}"#
         let settings = try JSONDecoder().decode(AppSettings.self, from: Data(legacySettingsJSON.utf8))
         XCTAssertEqual(settings.backgroundOpacity, 0.55, accuracy: 0.001)
-        XCTAssertEqual(settings.cardOpacity, 0.86, accuracy: 0.001)
+        XCTAssertEqual(settings.cardOpacity, 0.62, accuracy: 0.001)
 
         // Legacy AntigravityAccount JSON without `avatarURL`
         let legacyAccountJSON = """
