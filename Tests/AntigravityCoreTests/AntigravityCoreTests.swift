@@ -560,4 +560,66 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertEqual(migrated[0].issuer, "Google")
         XCTAssertEqual(migrated[0].secret, TwoFactorService.encodeBase32(Data(secretRaw)))
     }
+
+    func testAntigravityPluginURLStrategyScanAndSafeConfigToggle() throws {
+        // 1. GitHub URL normalization
+        XCTAssertEqual(
+            AntigravityPluginService.normalizeGitHubRepoURL("WhiteBr1ck/agy-powertools"),
+            "https://github.com/WhiteBr1ck/agy-powertools"
+        )
+        XCTAssertEqual(
+            AntigravityPluginService.normalizeGitHubRepoURL("git+https://github.com/RMvdesi/obsidian-prism.git"),
+            "https://github.com/RMvdesi/obsidian-prism"
+        )
+        XCTAssertNil(AntigravityPluginService.normalizeGitHubRepoURL("not a url"))
+
+        // 2. Strategy detection + isolated scan + non-destructive config.json toggle
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("agy-plugin-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let pluginsDir = tmp.appendingPathComponent("plugins", isDirectory: true)
+        let p1 = pluginsDir.appendingPathComponent("agy-powertools", isDirectory: true)
+        let p2 = pluginsDir.appendingPathComponent("obsidian-prism", isDirectory: true)
+        let p3 = pluginsDir.appendingPathComponent("simple-plugin", isDirectory: true)
+        try FileManager.default.createDirectory(at: p1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: p2.appendingPathComponent("tools", isDirectory: true), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: p3, withIntermediateDirectories: true)
+
+        try "#!/bin/sh\n".write(to: p1.appendingPathComponent("install.sh"), atomically: true, encoding: .utf8)
+        try #"{"name":"agy-powertools","displayName":"Agy Powertools","version":"2.19.20"}"#.write(
+            to: p1.appendingPathComponent("plugin.json"), atomically: true, encoding: .utf8
+        )
+        try "console.log('ok')".write(to: p2.appendingPathComponent("tools/install-plugin.cjs"), atomically: true, encoding: .utf8)
+        try #"{"name":"obsidian-prism","displayName":"Obsidian Prism","version":"1.0.8"}"#.write(
+            to: p2.appendingPathComponent("plugin.json"), atomically: true, encoding: .utf8
+        )
+        try #"{"name":"simple-plugin","displayName":"Simple Plugin","version":"0.1.0"}"#.write(
+            to: p3.appendingPathComponent("plugin.json"), atomically: true, encoding: .utf8
+        )
+
+        XCTAssertEqual(AntigravityPluginService.detectInstallStrategy(in: p1), .shellInstallScript(p1.appendingPathComponent("install.sh").path))
+        XCTAssertEqual(AntigravityPluginService.detectInstallStrategy(in: p2), .nodeInstallPluginScript(p2.appendingPathComponent("tools/install-plugin.cjs").path))
+        XCTAssertEqual(AntigravityPluginService.detectInstallStrategy(in: p3), .directPluginCopy(pluginId: "simple-plugin"))
+
+        let configURL = tmp.appendingPathComponent("config.json")
+        let initialConfig: [String: Any] = [
+            "plugins": ["agy-powertools": ["enabled": true], "swarm": ["enabled": true]],
+            "sidecars": ["agy-powertools/inspector": ["schemaVersion": 1]],
+            "userSettings": ["themeMode": "THEME_MODE_DARK"]
+        ]
+        try AntigravityPluginService.saveConfigDictionary(initialConfig, to: configURL)
+
+        let scanned = AntigravityPluginService.scanInstalledPlugins(pluginsDir: pluginsDir, configURL: configURL, launchAgentsDir: tmp)
+        XCTAssertEqual(scanned.count, 3)
+        XCTAssertEqual(scanned.first(where: { $0.id == "agy-powertools" })?.sidecarKeys, ["agy-powertools/inspector"])
+
+        try AntigravityPluginService.setPluginEnabled(pluginId: "agy-powertools", enabled: false, configURL: configURL)
+        let after = AntigravityPluginService.loadConfigDictionary(at: configURL)
+        let pluginsAfter = after["plugins"] as? [String: [String: Any]]
+        let userSettingsAfter = after["userSettings"] as? [String: Any]
+        XCTAssertEqual(pluginsAfter?["agy-powertools"]?["enabled"] as? Bool, false)
+        XCTAssertEqual(pluginsAfter?["swarm"]?["enabled"] as? Bool, true)
+        XCTAssertEqual(userSettingsAfter?["themeMode"] as? String, "THEME_MODE_DARK")
+    }
 }

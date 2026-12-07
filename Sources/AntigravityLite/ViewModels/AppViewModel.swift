@@ -7,6 +7,7 @@ public enum MainSection: String, CaseIterable, Identifiable {
     case accounts = "账号管理"
     case proxy = "代理管理"
     case twoFactor = "2FA 验证"
+    case plugins = "插件管理"
 
     public var id: String { rawValue }
 }
@@ -40,6 +41,12 @@ public final class AppViewModel {
     public var systemActiveEmail: String?
     public var settings: AppSettings = AppSettings()
     public var twoFactorItems: [TwoFactorEntry] = []
+    public var installedPlugins: [InstalledAntigravityPlugin] = []
+    public var detectedNodeVersion: String?
+    public var pluginBusyId: String?
+    public var pluginLogTitle: String = ""
+    public var pluginLogs: [String] = []
+    public var showPluginLogConsole: Bool = false
 
     // Mihomo Kernel & Subscription State
     public var mihomoStatus: MihomoEngineStatus = MihomoEngineStatus(isInstalled: false)
@@ -73,6 +80,7 @@ public final class AppViewModel {
     public var showSettingsSheet: Bool = false
     public var showAddTwoFactorSheet: Bool = false
     public var editingTwoFactorEntry: TwoFactorEntry?
+    public var showInstallPluginSheet: Bool = false
 
     // Active OAuth Session
     public var oauthSession: OAuthSessionInfo?
@@ -200,6 +208,7 @@ public final class AppViewModel {
 
         refreshSystemActiveEmail()
         refreshMihomoStatus()
+        refreshInstalledPlugins()
         loadCachedAvatars()
         if settingsChanged {
             persist()
@@ -1200,5 +1209,112 @@ public final class AppViewModel {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(result.code, forType: .string)
         showToast("已复制验证码 \(result.code)（剩余 \(result.remainingSeconds)s）")
+    }
+
+    // MARK: - Antigravity Plugins Management
+
+    public func refreshInstalledPlugins() {
+        installedPlugins = AntigravityPluginService.scanInstalledPlugins()
+        if detectedNodeVersion == nil {
+            Task.detached(priority: .utility) {
+                let ver = AntigravityPluginService.detectNodeVersion()
+                await MainActor.run { [weak self] in
+                    self?.detectedNodeVersion = ver
+                }
+            }
+        }
+    }
+
+    public func togglePluginEnabled(_ plugin: InstalledAntigravityPlugin) {
+        let next = !plugin.isEnabled
+        do {
+            try AntigravityPluginService.setPluginEnabled(pluginId: plugin.id, enabled: next)
+            refreshInstalledPlugins()
+            showToast("已\(next ? "启用" : "禁用")插件「\(plugin.displayName)」（重启 Antigravity 后生效）")
+        } catch {
+            showToast("修改插件状态失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func installPluginFromGitHub(repoURL: String, label: String? = nil) async {
+        guard pluginBusyId == nil else { return }
+        let busyKey = label ?? repoURL
+        pluginBusyId = busyKey
+        pluginLogTitle = "正在安装 \(label ?? repoURL)"
+        pluginLogs = []
+        showPluginLogConsole = true
+        defer { pluginBusyId = nil }
+
+        let proxy = (try? await resolveLiveProxy(for: currentAccount)) ?? .followSystem
+        do {
+            let installedName = try await AntigravityPluginService.installFromGitHub(
+                repoInput: repoURL,
+                proxy: proxy
+            ) { [weak self] line in
+                Task { @MainActor in
+                    self?.appendPluginLog(line)
+                }
+            }
+            refreshInstalledPlugins()
+            showToast("插件「\(installedName)」安装/更新成功，重启 Antigravity 后生效")
+        } catch {
+            appendPluginLog("ERROR: \(error.localizedDescription)")
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func installPluginFromLocalFolder(_ url: URL) async {
+        guard pluginBusyId == nil else { return }
+        pluginBusyId = url.lastPathComponent
+        pluginLogTitle = "正在从本地目录安装 \(url.lastPathComponent)"
+        pluginLogs = []
+        showPluginLogConsole = true
+        defer { pluginBusyId = nil }
+
+        let proxy = (try? await resolveLiveProxy(for: currentAccount)) ?? .followSystem
+        do {
+            let installedName = try await AntigravityPluginService.installFromLocalDirectory(
+                url,
+                proxy: proxy
+            ) { [weak self] line in
+                Task { @MainActor in
+                    self?.appendPluginLog(line)
+                }
+            }
+            refreshInstalledPlugins()
+            showToast("已从本地目录安装插件「\(installedName)」，重启 Antigravity 后生效")
+        } catch {
+            appendPluginLog("ERROR: \(error.localizedDescription)")
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func uninstallPlugin(_ plugin: InstalledAntigravityPlugin, purgeData: Bool) async {
+        guard pluginBusyId == nil else { return }
+        pluginBusyId = plugin.id
+        pluginLogTitle = "正在卸载 \(plugin.displayName)"
+        pluginLogs = []
+        showPluginLogConsole = true
+        defer { pluginBusyId = nil }
+
+        do {
+            try await AntigravityPluginService.uninstallPlugin(plugin, purgeData: purgeData) { [weak self] line in
+                Task { @MainActor in
+                    self?.appendPluginLog(line)
+                }
+            }
+            refreshInstalledPlugins()
+            showToast("已卸载插件「\(plugin.displayName)」，重启 Antigravity 后生效")
+        } catch {
+            appendPluginLog("ERROR: \(error.localizedDescription)")
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func appendPluginLog(_ line: String) {
+        pluginLogs.append(line)
+        if pluginLogs.count > 200 {
+            pluginLogs.removeFirst(pluginLogs.count - 200)
+        }
     }
 }

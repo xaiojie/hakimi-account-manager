@@ -48,6 +48,8 @@ struct MainView: View {
                     MihomoProxyManagerView(viewModel: viewModel)
                 case .twoFactor:
                     TwoFactorManagerView(viewModel: viewModel)
+                case .plugins:
+                    PluginManagerView(viewModel: viewModel)
                 }
             }
 
@@ -93,6 +95,10 @@ struct MainView: View {
         }
         .sheet(item: $viewModel.editingTwoFactorEntry) { entry in
             EditTwoFactorSheet(viewModel: viewModel, entry: entry)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $viewModel.showInstallPluginSheet) {
+            InstallPluginSheet(viewModel: viewModel)
                 .preferredColorScheme(.dark)
         }
     }
@@ -184,8 +190,8 @@ struct MainView: View {
 
             Spacer(minLength: 10)
 
-            // Center: Floating Glass-Bordered Segmented Switcher (Accounts / Mihomo Proxy / 2FA)
-            HStack(spacing: 4) {
+            // Center: Floating Glass-Bordered Segmented Switcher (Accounts / Mihomo Proxy / 2FA / Plugins)
+            HStack(spacing: 3) {
                 capsuleTab(
                     section: .accounts,
                     title: "账号工作台",
@@ -204,12 +210,18 @@ struct MainView: View {
                     icon: "lock.shield",
                     badge: "\(viewModel.twoFactorItems.count)"
                 )
+                capsuleTab(
+                    section: .plugins,
+                    title: "插件管理",
+                    icon: "puzzlepiece.extension",
+                    badge: "\(viewModel.installedPlugins.count)"
+                )
             }
             .padding(3.5)
             .background(StudioTheme.surfaceWell.opacity(wellOpacity), in: Capsule())
             .overlay(Capsule().stroke(StudioTheme.hairlineStrong.opacity(0.85), lineWidth: 1))
 
-            Spacer(minLength: 10)
+            Spacer(minLength: 8)
 
             // Right: Contextual Actions + Quick Transparency Control + Settings
             HStack(spacing: 7) {
@@ -300,6 +312,31 @@ struct MainView: View {
                         .foregroundStyle(.black.opacity(0.9))
                     }
                     .buttonStyle(.plain)
+
+                case .plugins:
+                    StudioIconButton(
+                        systemName: "arrow.clockwise",
+                        tooltip: "重新扫描 ~/.gemini/config/plugins"
+                    ) {
+                        viewModel.refreshInstalledPlugins()
+                    }
+
+                    Button {
+                        viewModel.showInstallPluginSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11.5, weight: .bold))
+                            Text("安装插件")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .background(StudioTheme.solarGradient, in: Capsule())
+                        .foregroundStyle(.black.opacity(0.9))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.pluginBusyId != nil)
                 }
 
                 // Quick Appearance / Transparency Popover Button
@@ -426,22 +463,23 @@ struct MainView: View {
         return Button {
             viewModel.activeSection = section
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                    .font(.system(size: 12, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
                 Text(badge)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 6)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
                     .background(
-                        active ? Color.black.opacity(0.22) : Color.white.opacity(0.07),
+                        active ? Color.black.opacity(0.22) : Color.white.opacity(0.09),
                         in: Capsule()
                     )
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
             .background(
                 active ? AnyShapeStyle(StudioTheme.solarGradient) : AnyShapeStyle(Color.clear),
                 in: Capsule()

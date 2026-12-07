@@ -41,12 +41,12 @@ struct AntigravityLiteApp: App {
     var body: some Scene {
         Window("哈基米账号管理助手", id: "main") {
             MainView(viewModel: viewModel)
-                .frame(minWidth: 980, minHeight: 660)
+                .frame(minWidth: 1060, minHeight: 660)
                 .preferredColorScheme(.dark)
                 .background(WindowPerformanceConfigurator())
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1120, height: 740)
+        .defaultSize(width: 1160, height: 750)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("添加账号 (OAuth)...") {
