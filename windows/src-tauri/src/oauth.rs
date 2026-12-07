@@ -51,7 +51,13 @@ pub fn build_http_client(proxy: &ResolvedProxy, timeout_secs: u64) -> Result<req
         ResolvedProxy::Direct => {
             builder = builder.no_proxy();
         }
-        ResolvedProxy::FollowSystem => {}
+        ResolvedProxy::FollowSystem => {
+            if let Some(sys_proxy) = detect_windows_system_proxy() {
+                if let Ok(p) = reqwest::Proxy::all(&sys_proxy) {
+                    builder = builder.proxy(p);
+                }
+            }
+        }
         ResolvedProxy::ProxyUrl(raw) => {
             let normalized = if raw.to_lowercase().starts_with("socks5://") {
                 format!("socks5h://{}", &raw["socks5://".len()..])
@@ -67,6 +73,88 @@ pub fn build_http_client(proxy: &ResolvedProxy, timeout_secs: u64) -> Result<req
     builder
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
+}
+
+/// Reads Windows WinINET System Proxy (`HKCU\...\Internet Settings`) when `ProxyEnable == 1`
+/// so OAuth token exchange & downloads work out of the box with Clash/v2rayN system proxy.
+fn detect_windows_system_proxy() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+        let en_out = Command::new("reg")
+            .args(["query", KEY, "/v", "ProxyEnable"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let en_str = String::from_utf8_lossy(&en_out.stdout);
+        if !en_str.contains("0x1") {
+            return None;
+        }
+
+        let srv_out = Command::new("reg")
+            .args(["query", KEY, "/v", "ProxyServer"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let srv_str = String::from_utf8_lossy(&srv_out.stdout);
+        let raw_line = srv_str
+            .lines()
+            .find(|l| l.contains("ProxyServer") && l.contains("REG_SZ"))?;
+        let raw_val = raw_line.split("REG_SZ").nth(1)?.trim();
+        parse_windows_proxy_server(raw_val)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+pub fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Format can be "127.0.0.1:7897" or "http=127.0.0.1:7897;https=127.0.0.1:7897;socks=127.0.0.1:7897"
+    if !trimmed.contains('=') {
+        if trimmed.contains("://") {
+            return Some(trimmed.to_string());
+        }
+        return Some(format!("http://{trimmed}"));
+    }
+    let mut http_candidate: Option<String> = None;
+    let mut socks_candidate: Option<String> = None;
+    for part in trimmed.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            let val = v.trim();
+            if val.is_empty() {
+                continue;
+            }
+            match k.trim().to_lowercase().as_str() {
+                "https" | "http" => {
+                    if http_candidate.is_none() {
+                        http_candidate = Some(if val.contains("://") {
+                            val.to_string()
+                        } else {
+                            format!("http://{val}")
+                        });
+                    }
+                }
+                "socks" | "socks5" => {
+                    socks_candidate = Some(if val.contains("://") {
+                        val.to_string()
+                    } else {
+                        format!("socks5h://{val}")
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    http_candidate.or(socks_candidate)
 }
 
 pub fn build_auth_url(redirect_uri: &str, state: &str, login_hint: Option<&str>) -> String {

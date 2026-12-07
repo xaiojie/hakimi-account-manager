@@ -266,5 +266,15 @@ proxy-groups:
         let best = quota::recommend_best_account(&[a1, a2], Some("1")).expect("best");
         assert_eq!(best.account_id, "2");
         assert_eq!(best.min_percentage, 100);
+
+        assert_eq!(
+            oauth::parse_windows_proxy_server("127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            oauth::parse_windows_proxy_server("http=127.0.0.1:7897;https=127.0.0.1:7897;socks=127.0.0.1:7898")
+                .as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
     }
 }
