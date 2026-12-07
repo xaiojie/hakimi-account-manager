@@ -39,7 +39,7 @@ struct AntigravityLiteApp: App {
     @State private var viewModel = AppViewModel()
 
     var body: some Scene {
-        Window("Antigravity Lite", id: "main") {
+        Window("哈基米账号管理助手", id: "main") {
             MainView(viewModel: viewModel)
                 .frame(minWidth: 980, minHeight: 660)
                 .preferredColorScheme(.dark)
@@ -76,11 +76,11 @@ struct AntigravityLiteApp: App {
     }
 
     private var compactMenuBarLabel: String? {
-        guard let current = viewModel.currentAccount else { return "AGY" }
+        guard let current = viewModel.currentAccount else { return "哈基米" }
         if let note = current.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
             return note.count > 8 ? "\(note.prefix(7))…" : note
         }
-        let prefix = current.email.split(separator: "@").first.map(String.init) ?? "AGY"
+        let prefix = current.email.split(separator: "@").first.map(String.init) ?? "哈基米"
         return prefix.count > 8 ? "\(prefix.prefix(7))…" : prefix
     }
 }

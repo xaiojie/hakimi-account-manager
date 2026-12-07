@@ -57,7 +57,7 @@ public final class MihomoRuntimeService: @unchecked Sendable {
 
     public static let defaultDelayTestURL = "https://www.gstatic.com/generate_204"
     private static let controlNodeTypes: Set<String> = [
-        "direct", "reject", "rejectdrop", "pass", "compatible", "dns", "global"
+        "direct", "reject", "rejectdrop", "pass", "passrule", "pass-rule", "compatible", "dns", "global"
     ]
     private static let groupNodeTypes: Set<String> = [
         "selector", "urltest", "fallback", "loadbalance", "relay"
@@ -557,17 +557,28 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         let orderIndex = Dictionary(uniqueKeysWithValues: globalOrder.enumerated().map { ($1, $0) })
 
         var nodes: [MihomoNode] = []
+        let ignoredBuiltIns: Set<String> = [
+            "GLOBAL", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE"
+        ]
         for (name, detail) in proxiesMap {
-            if name == "GLOBAL" || name == "DIRECT" || name == "REJECT" || name == "REJECT-DROP" || name == "PASS" || name == "COMPATIBLE" || name.hasPrefix("AGY_EXIT") {
+            if ignoredBuiltIns.contains(name.uppercased()) || name.hasPrefix("AGY_EXIT") {
                 continue
             }
             let typeRaw = (detail["type"] as? String) ?? "unknown"
-            let lowerType = typeRaw.lowercased()
+            let lowerType = typeRaw.lowercased().replacingOccurrences(of: "-", with: "")
             if controlNodeTypes.contains(lowerType) {
                 continue
             }
             let isGroup = groupNodeTypes.contains(lowerType)
-            nodes.append(MihomoNode(name: name, protocolType: typeRaw, isGroup: isGroup))
+            let members: [String]
+            if isGroup, let rawAll = detail["all"] as? [String] {
+                members = rawAll.filter {
+                    !ignoredBuiltIns.contains($0.uppercased()) && !$0.hasPrefix("AGY_EXIT") && $0 != name
+                }
+            } else {
+                members = []
+            }
+            nodes.append(MihomoNode(name: name, protocolType: typeRaw, isGroup: isGroup, members: members))
         }
 
         nodes.sort { lhs, rhs in
@@ -580,6 +591,214 @@ public final class MihomoRuntimeService: @unchecked Sendable {
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
         return nodes
+    }
+
+    /// Extracts `{ groupName: [memberName] }` directly from a Clash/Mihomo YAML or JSON config snapshot
+    /// so already-saved subscriptions immediately gain full Group -> Member hierarchy without re-downloading.
+    public static func extractGroupMembers(from rawConfigText: String, isJSON: Bool) -> [String: [String]] {
+        let ignoredBuiltIns: Set<String> = [
+            "GLOBAL", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE"
+        ]
+        func cleanMembers(_ raw: [String], groupName: String) -> [String] {
+            var seen = Set<String>()
+            var result: [String] = []
+            for m in raw {
+                let trimmed = unquoteYAMLToken(m)
+                guard !trimmed.isEmpty,
+                      trimmed != groupName,
+                      !ignoredBuiltIns.contains(trimmed.uppercased()),
+                      !trimmed.hasPrefix("AGY_EXIT"),
+                      !seen.contains(trimmed) else { continue }
+                seen.insert(trimmed)
+                result.append(trimmed)
+            }
+            return result
+        }
+
+        if isJSON {
+            guard let data = rawConfigText.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let groups = obj["proxy-groups"] as? [[String: Any]] else {
+                return [:]
+            }
+            var map: [String: [String]] = [:]
+            for g in groups {
+                guard let name = g["name"] as? String, !name.isEmpty,
+                      let proxies = g["proxies"] as? [String] else { continue }
+                map[name] = cleanMembers(proxies, groupName: name)
+            }
+            return map
+        }
+
+        // YAML parser handling both inline flow (`- { name: ..., proxies: [...] }`)
+        // and block style (`- name: ...\n  proxies:\n    - ...`).
+        let lines = rawConfigText.components(separatedBy: .newlines)
+        var inProxyGroups = false
+        var map: [String: [String]] = [:]
+
+        var currentBlockName: String?
+        var inBlockProxies = false
+        var currentBlockMembers: [String] = []
+
+        func flushBlockGroup() {
+            if let name = currentBlockName, !name.isEmpty, !currentBlockMembers.isEmpty {
+                map[name] = cleanMembers(currentBlockMembers, groupName: name)
+            }
+            currentBlockName = nil
+            inBlockProxies = false
+            currentBlockMembers = []
+        }
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+
+            let leadingSpaces = rawLine.prefix(while: { $0 == " " || $0 == "\t" }).count
+            if leadingSpaces == 0 && !trimmed.hasPrefix("-") {
+                if trimmed == "proxy-groups:" || trimmed.hasPrefix("proxy-groups:") {
+                    inProxyGroups = true
+                    continue
+                } else if inProxyGroups {
+                    flushBlockGroup()
+                    inProxyGroups = false
+                    continue
+                }
+            }
+            guard inProxyGroups else { continue }
+
+            // Inline flow entry: `- { name: ..., proxies: [...] }`
+            if trimmed.hasPrefix("- {") || trimmed.hasPrefix("-{") {
+                flushBlockGroup()
+                if let parsed = parseInlineFlowProxyGroup(trimmed) {
+                    map[parsed.name] = cleanMembers(parsed.proxies, groupName: parsed.name)
+                }
+                continue
+            }
+
+            // Block entry start: `- name: Foo`
+            if trimmed.hasPrefix("- name:") || trimmed.hasPrefix("-name:") {
+                flushBlockGroup()
+                if let colon = trimmed.firstIndex(of: ":") {
+                    currentBlockName = unquoteYAMLToken(String(trimmed[trimmed.index(after: colon)...]))
+                }
+                continue
+            }
+
+            if trimmed.hasPrefix("- ") && !inBlockProxies {
+                // Start of another block item where `name:` may appear on next line
+                flushBlockGroup()
+                let rest = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if rest.hasPrefix("name:") {
+                    currentBlockName = unquoteYAMLToken(String(rest.dropFirst(5)))
+                }
+                continue
+            }
+
+            if trimmed.hasPrefix("name:") && currentBlockName == nil {
+                currentBlockName = unquoteYAMLToken(String(trimmed.dropFirst(5)))
+                continue
+            }
+
+            if trimmed.hasPrefix("proxies:") {
+                let after = String(trimmed.dropFirst("proxies:".count)).trimmingCharacters(in: .whitespaces)
+                if after.hasPrefix("[") && after.hasSuffix("]") {
+                    let inner = String(after.dropFirst().dropLast())
+                    currentBlockMembers.append(contentsOf: splitFlowList(inner))
+                    inBlockProxies = false
+                } else {
+                    inBlockProxies = true
+                }
+                continue
+            }
+
+            if inBlockProxies {
+                if trimmed.hasPrefix("- ") {
+                    let item = String(trimmed.dropFirst(2))
+                    currentBlockMembers.append(item)
+                } else if trimmed.contains(":") {
+                    inBlockProxies = false
+                }
+            }
+        }
+        flushBlockGroup()
+        return map
+    }
+
+    private static func parseInlineFlowProxyGroup(_ line: String) -> (name: String, proxies: [String])? {
+        guard let nameRange = line.range(of: #"\bname\s*:\s*"#, options: .regularExpression),
+              let proxiesRange = line.range(of: #"\bproxies\s*:\s*\["#, options: .regularExpression) else {
+            return nil
+        }
+        let afterName = line[nameRange.upperBound...]
+        let rawName: String
+        if afterName.first == "'" || afterName.first == "\"" {
+            let quote = afterName.first!
+            let inner = afterName.dropFirst()
+            if let endQuote = inner.firstIndex(of: quote) {
+                rawName = String(inner[..<endQuote])
+            } else {
+                return nil
+            }
+        } else if let comma = afterName.firstIndex(of: ",") {
+            rawName = String(afterName[..<comma])
+        } else {
+            return nil
+        }
+
+        // Find matching closing `]` respecting quotes
+        let afterBracket = line[proxiesRange.upperBound...]
+        var inSingle = false
+        var inDouble = false
+        var endIdx: String.Index?
+        var idx = afterBracket.startIndex
+        while idx < afterBracket.endIndex {
+            let ch = afterBracket[idx]
+            if ch == "'" && !inDouble { inSingle.toggle() }
+            else if ch == "\"" && !inSingle { inDouble.toggle() }
+            else if ch == "]" && !inSingle && !inDouble {
+                endIdx = idx
+                break
+            }
+            idx = afterBracket.index(after: idx)
+        }
+        guard let endIdx else { return nil }
+        let listContent = String(afterBracket[..<endIdx])
+        let name = unquoteYAMLToken(rawName)
+        guard !name.isEmpty else { return nil }
+        return (name, splitFlowList(listContent))
+    }
+
+    private static func splitFlowList(_ text: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var inSingle = false
+        var inDouble = false
+        for ch in text {
+            if ch == "'" && !inDouble {
+                inSingle.toggle()
+                current.append(ch)
+            } else if ch == "\"" && !inSingle {
+                inDouble.toggle()
+                current.append(ch)
+            } else if ch == "," && !inSingle && !inDouble {
+                let item = unquoteYAMLToken(current)
+                if !item.isEmpty { result.append(item) }
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        let last = unquoteYAMLToken(current)
+        if !last.isEmpty { result.append(last) }
+        return result
+    }
+
+    private static func unquoteYAMLToken(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (s.hasPrefix("'") && s.hasSuffix("'")) || (s.hasPrefix("\"") && s.hasSuffix("\"")), s.count >= 2 {
+            s = String(s.dropFirst().dropLast())
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Ensure Authenticated Upstream Mihomo Tunnel

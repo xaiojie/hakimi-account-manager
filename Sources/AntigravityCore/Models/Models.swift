@@ -163,6 +163,7 @@ public struct MihomoNode: Codable, Equatable, Identifiable, Hashable, Sendable {
     public var name: String
     public var protocolType: String
     public var isGroup: Bool
+    public var members: [String]
     public var delayMs: Int?
     public var lastTestedAt: Int64?
 
@@ -170,14 +171,46 @@ public struct MihomoNode: Codable, Equatable, Identifiable, Hashable, Sendable {
         name: String,
         protocolType: String,
         isGroup: Bool = false,
+        members: [String] = [],
         delayMs: Int? = nil,
         lastTestedAt: Int64? = nil
     ) {
         self.name = name
         self.protocolType = protocolType
         self.isGroup = isGroup
+        self.members = members
         self.delayMs = delayMs
         self.lastTestedAt = lastTestedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        protocolType = try c.decodeIfPresent(String.self, forKey: .protocolType) ?? "unknown"
+        isGroup = try c.decodeIfPresent(Bool.self, forKey: .isGroup) ?? false
+        members = try c.decodeIfPresent([String].self, forKey: .members) ?? []
+        delayMs = try c.decodeIfPresent(Int.self, forKey: .delayMs)
+        lastTestedAt = try c.decodeIfPresent(Int64.self, forKey: .lastTestedAt)
+    }
+
+    public var groupStrategyLabel: String {
+        switch protocolType.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "") {
+        case "selector", "select": return "手动选择"
+        case "urltest": return "自动测速"
+        case "fallback": return "故障转移"
+        case "loadbalance": return "负载均衡"
+        case "relay": return "链式代理"
+        default: return isGroup ? "策略分组" : protocolType.uppercased()
+        }
+    }
+
+    public var isBuiltInControlNode: Bool {
+        let upper = name.uppercased()
+        if ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL"].contains(upper) {
+            return true
+        }
+        let lowerType = protocolType.lowercased().replacingOccurrences(of: "-", with: "")
+        return ["direct", "reject", "rejectdrop", "pass", "passrule", "compatible", "dns", "global"].contains(lowerType)
     }
 }
 
@@ -233,7 +266,11 @@ public struct MihomoProxySource: Codable, Equatable, Identifiable, Hashable, Sen
     }
 
     public var leafNodes: [MihomoNode] {
-        nodes.filter { !$0.isGroup }
+        nodes.filter { !$0.isGroup && !$0.isBuiltInControlNode }
+    }
+
+    public var groupNodes: [MihomoNode] {
+        nodes.filter { $0.isGroup && !$0.isBuiltInControlNode }
     }
 }
 
@@ -499,22 +536,88 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - 2FA (TOTP) Entries
+
+public enum TwoFactorAlgorithm: String, Codable, CaseIterable, Identifiable, Sendable {
+    case sha1 = "SHA1"
+    case sha256 = "SHA256"
+    case sha512 = "SHA512"
+
+    public var id: String { rawValue }
+}
+
+public struct TwoFactorEntry: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var issuer: String
+    public var label: String
+    public var secret: String
+    public var digits: Int
+    public var period: Int
+    public var algorithm: TwoFactorAlgorithm
+    public var linkedAccountId: String?
+    public var notes: String?
+    public var createdAt: Int64
+
+    public init(
+        id: UUID = UUID(),
+        issuer: String = "Google",
+        label: String,
+        secret: String,
+        digits: Int = 6,
+        period: Int = 30,
+        algorithm: TwoFactorAlgorithm = .sha1,
+        linkedAccountId: String? = nil,
+        notes: String? = nil,
+        createdAt: Int64 = Int64(Date().timeIntervalSince1970)
+    ) {
+        self.id = id
+        self.issuer = issuer
+        self.label = label
+        self.secret = secret
+        self.digits = digits
+        self.period = period
+        self.algorithm = algorithm
+        self.linkedAccountId = linkedAccountId
+        self.notes = notes
+        self.createdAt = createdAt
+    }
+
+    public var displayTitle: String {
+        let i = issuer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let l = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !i.isEmpty && !l.isEmpty { return "\(i) · \(l)" }
+        return !l.isEmpty ? l : (!i.isEmpty ? i : "未命名 2FA")
+    }
+}
+
 public struct PersistedState: Codable, Equatable, Sendable {
     public var version: Int
     public var currentAccountId: String?
     public var accounts: [AntigravityAccount]
     public var settings: AppSettings
+    public var twoFactorItems: [TwoFactorEntry]
 
     public init(
         version: Int = 1,
         currentAccountId: String? = nil,
         accounts: [AntigravityAccount] = [],
-        settings: AppSettings = AppSettings()
+        settings: AppSettings = AppSettings(),
+        twoFactorItems: [TwoFactorEntry] = []
     ) {
         self.version = version
         self.currentAccountId = currentAccountId
         self.accounts = accounts
         self.settings = settings
+        self.twoFactorItems = twoFactorItems
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        currentAccountId = try c.decodeIfPresent(String.self, forKey: .currentAccountId)
+        accounts = try c.decodeIfPresent([AntigravityAccount].self, forKey: .accounts) ?? []
+        settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+        twoFactorItems = try c.decodeIfPresent([TwoFactorEntry].self, forKey: .twoFactorItems) ?? []
     }
 }
 

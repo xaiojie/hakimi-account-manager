@@ -2,20 +2,37 @@ import AntigravityCore
 import AppKit
 import SwiftUI
 
+enum ProxyNodeSortOrder: String, CaseIterable, Identifiable {
+    case defaultOrder = "默认"
+    case nameAsc = "名称"
+    case latencyAsc = "延迟"
+
+    var id: String { rawValue }
+}
+
 struct MihomoProxyManagerView: View {
     @Bindable var viewModel: AppViewModel
 
     @State private var searchQuery: String = ""
     @State private var expandedSourceIds: Set<UUID> = []
+    @State private var selectedGroupBySource: [UUID: String] = [:] // "" = 全部节点
+    @State private var nodeSortBySource: [UUID: ProxyNodeSortOrder] = [:]
     @State private var showKernelDetails: Bool = true
     @State private var assignTarget: AssignNodeTarget?
+
+    private var cardAlpha: Double {
+        max(0.25, min(1.0, viewModel.settings.cardOpacity))
+    }
 
     private var filteredSources: [MihomoProxySource] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return viewModel.settings.mihomoSources }
         return viewModel.settings.mihomoSources.filter { source in
             if source.name.lowercased().contains(q) { return true }
-            return source.nodes.contains { $0.name.lowercased().contains(q) || $0.protocolType.lowercased().contains(q) }
+            return source.nodes.contains {
+                !$0.isBuiltInControlNode &&
+                ($0.name.lowercased().contains(q) || $0.protocolType.lowercased().contains(q))
+            }
         }
     }
 
@@ -43,8 +60,12 @@ struct MihomoProxyManagerView: View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(StudioTheme.solar.opacity(0.16))
+                    .fill(StudioTheme.solar.opacity(0.18))
                     .frame(width: 40, height: 40)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(StudioTheme.solar.opacity(0.32), lineWidth: 1)
+                    )
                 Image(systemName: "dot.radiowaves.left.and.right")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(StudioTheme.solar)
@@ -53,9 +74,11 @@ struct MihomoProxyManagerView: View {
                 Text("Mihomo 代理中心")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(StudioTheme.inkPrimary)
-                Text("管理 Mihomo 订阅内核、节点真实测速、全局默认出口与账号绑定。")
+                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                Text("管理 Mihomo 订阅内核、按分组浏览节点、真实测速与账号出口绑定。")
                     .font(.caption)
-                    .foregroundStyle(StudioTheme.inkSecondary)
+                    .foregroundStyle(StudioTheme.inkPrimary.opacity(0.78))
+                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
             }
             Spacer()
         }
@@ -169,7 +192,7 @@ struct MihomoProxyManagerView: View {
             }
         }
         .padding(16)
-        .background(StudioTheme.surface.opacity(viewModel.settings.cardOpacity), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(StudioTheme.hairline))
     }
 
@@ -197,7 +220,7 @@ struct MihomoProxyManagerView: View {
                     .foregroundStyle(StudioTheme.mint)
                 Spacer()
             } else {
-                Text("跟随系统网络（可在下方订阅节点中点「设为全局」，或点「分配 →」绑定给指定账号）")
+                Text("跟随系统网络（可在下方订阅展开按分组选节点，或点「分配」绑定给指定账号）")
                     .font(.caption)
                     .foregroundStyle(StudioTheme.inkSecondary)
                 Spacer()
@@ -205,32 +228,36 @@ struct MihomoProxyManagerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(StudioTheme.surface.opacity(viewModel.settings.cardOpacity), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(StudioTheme.hairline))
+        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(StudioTheme.hairline))
     }
 
-    // MARK: - Search & Action Row
+    // MARK: - Search & Action Row (Translucent Adaptive Styling)
 
     private var searchAndActionRow: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(StudioTheme.inkMuted)
-                TextField("搜索订阅或节点名称...", text: $searchQuery)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(StudioTheme.inkSecondary)
+                TextField("搜索订阅、分组或节点名称...", text: $searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
+                    .foregroundStyle(StudioTheme.inkPrimary)
                 if !searchQuery.isEmpty {
                     Button { searchQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(StudioTheme.inkMuted)
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(StudioTheme.inkMuted)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
-            .frame(maxWidth: 380)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7.5)
+            .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(StudioTheme.hairlineStrong.opacity(0.9), lineWidth: 1))
+            .frame(maxWidth: 360)
 
             Spacer()
 
@@ -264,11 +291,13 @@ struct MihomoProxyManagerView: View {
             HStack {
                 Text("\(filteredSources.count) 项代理")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(StudioTheme.inkSecondary)
+                    .foregroundStyle(StudioTheme.inkPrimary.opacity(0.85))
+                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
                 Spacer()
-                Text("展开选择节点，支持 Mihomo 真实延迟测速、分配到全部/指定账号或设为全局默认")
+                Text("展开按策略分组浏览与排序，支持按组测速、分配到账号或设为全局默认")
                     .font(.caption)
-                    .foregroundStyle(StudioTheme.inkMuted)
+                    .foregroundStyle(StudioTheme.inkPrimary.opacity(0.72))
+                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
             }
 
             if filteredSources.isEmpty {
@@ -285,7 +314,7 @@ struct MihomoProxyManagerView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 40)
-                .background(StudioTheme.surface.opacity(viewModel.settings.cardOpacity), in: RoundedRectangle(cornerRadius: 12))
+                .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(StudioTheme.hairline))
             } else {
                 ForEach(filteredSources) { source in
@@ -298,12 +327,17 @@ struct MihomoProxyManagerView: View {
     private func subscriptionCard(_ source: MihomoProxySource) -> some View {
         let isExpanded = expandedSourceIds.contains(source.id)
         let isRefreshing = viewModel.refreshingSourceIds.contains(source.id)
-        let leafCount = source.leafNodes.count
-        let groupCount = source.nodes.count - leafCount
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let visibleNodes = source.nodes.filter {
-            q.isEmpty || $0.name.lowercased().contains(q) || $0.protocolType.lowercased().contains(q) || source.name.lowercased().contains(q)
-        }
+        let leafNodes = source.leafNodes
+        let groups = source.groupNodes
+        let activeGroupName = selectedGroupBySource[source.id] ?? ""
+        let activeGroup = groups.first(where: { $0.name == activeGroupName })
+        let sortOrder = nodeSortBySource[source.id] ?? .defaultOrder
+        let visibleItems = resolvedVisibleItems(
+            in: source,
+            activeGroup: activeGroup,
+            query: searchQuery,
+            sortOrder: sortOrder
+        )
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
@@ -321,7 +355,7 @@ struct MihomoProxyManagerView: View {
                         .font(.system(size: 14.5, weight: .bold))
                         .foregroundStyle(StudioTheme.inkPrimary)
                     HStack(spacing: 6) {
-                        Text("\(source.kind.displayLabel) · \(leafCount) 节点\(groupCount > 0 ? " / \(groupCount) 分组" : "")")
+                        Text("\(source.kind.displayLabel) · \(leafNodes.count) 节点\(groups.isEmpty ? "" : " / \(groups.count) 分组")")
                             .font(.caption)
                             .foregroundStyle(StudioTheme.inkSecondary)
                         if let err = source.lastError, !err.isEmpty {
@@ -351,9 +385,12 @@ struct MihomoProxyManagerView: View {
                 }
 
                 StudioPrimaryButton(title: "分配", systemImage: "arrow.right", isDisabled: source.nodes.isEmpty, compact: true) {
-                    if let first = source.nodes.first {
-                        assignTarget = AssignNodeTarget(source: source, preselectedNodeName: first.name)
-                    }
+                    let initialNode = activeGroup?.name ?? leafNodes.first?.name ?? source.nodes.first?.name ?? ""
+                    assignTarget = AssignNodeTarget(
+                        source: source,
+                        preselectedGroupName: activeGroup?.name ?? "",
+                        preselectedNodeName: initialNode
+                    )
                 }
 
                 if source.subscriptionURL != nil {
@@ -396,37 +433,230 @@ struct MihomoProxyManagerView: View {
 
             if isExpanded {
                 Divider().overlay(StudioTheme.hairline)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("节点与分组（\(visibleNodes.count)）")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(StudioTheme.inkSecondary)
-                        Spacer()
-                        StudioSecondaryButton(
-                            title: "一键测速全部",
-                            systemImage: "bolt.horizontal.fill",
-                            isDisabled: !viewModel.mihomoStatus.isInstalled,
-                            compact: true
-                        ) {
-                            Task { await viewModel.testAllNodes(in: source) }
+                VStack(alignment: .leading, spacing: 10) {
+                    // 1. Horizontal Group Switcher Chips (Cockpit-style Group -> Member hierarchy)
+                    if !groups.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                groupChip(
+                                    title: "全部节点",
+                                    subtitle: "\(leafNodes.count)",
+                                    isSelected: activeGroup == nil
+                                ) {
+                                    selectedGroupBySource[source.id] = ""
+                                }
+
+                                ForEach(groups) { grp in
+                                    groupChip(
+                                        title: grp.name,
+                                        subtitle: grp.groupStrategyLabel,
+                                        isSelected: activeGroup?.name == grp.name
+                                    ) {
+                                        selectedGroupBySource[source.id] = grp.name
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 1)
                         }
                     }
 
-                    LazyVStack(spacing: 6) {
-                        ForEach(visibleNodes) { node in
-                            nodeRow(source: source, node: node)
+                    // 2. Active Group Banner & Sort Toolbar
+                    HStack(spacing: 8) {
+                        if let activeGroup {
+                            HStack(spacing: 6) {
+                                Text(activeGroup.name)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(StudioTheme.inkPrimary)
+                                Text(activeGroup.groupStrategyLabel)
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(StudioTheme.iris.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(StudioTheme.iris)
+                                Text("\(visibleItems.count) 成员")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(StudioTheme.inkMuted)
+                            }
+                        } else {
+                            Text("全部叶子节点（\(visibleItems.count)）")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(StudioTheme.inkSecondary)
+                        }
+
+                        Spacer()
+
+                        // Sort Tabs (默认 / 名称 / 延迟)
+                        HStack(spacing: 2) {
+                            ForEach(ProxyNodeSortOrder.allCases) { opt in
+                                let selected = sortOrder == opt
+                                Button {
+                                    nodeSortBySource[source.id] = opt
+                                } label: {
+                                    Text(opt.rawValue)
+                                        .font(.system(size: 10.5, weight: selected ? .bold : .medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3.5)
+                                        .background(
+                                            selected ? StudioTheme.solar.opacity(0.22) : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        )
+                                        .foregroundStyle(selected ? StudioTheme.amber : StudioTheme.inkSecondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(2)
+                        .background(StudioTheme.surface.opacity(max(0.45, cardAlpha)), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(StudioTheme.hairline))
+
+                        if let activeGroup {
+                            StudioSecondaryButton(title: "设为全局分组", compact: true) {
+                                viewModel.setGlobalMihomoNode(sourceId: source.id, nodeName: activeGroup.name)
+                            }
+                            StudioSecondaryButton(
+                                title: "测速本组",
+                                systemImage: "gauge.with.dots.needle.67percent",
+                                isDisabled: !viewModel.mihomoStatus.isInstalled,
+                                compact: true
+                            ) {
+                                let testable = collectLeafNodeNames(for: activeGroup, in: source)
+                                Task { await viewModel.testNodes(testable, in: source, groupLabel: activeGroup.name) }
+                            }
+                        } else {
+                            StudioSecondaryButton(
+                                title: "测速全部",
+                                systemImage: "gauge.with.dots.needle.67percent",
+                                isDisabled: !viewModel.mihomoStatus.isInstalled,
+                                compact: true
+                            ) {
+                                Task { await viewModel.testAllNodes(in: source) }
+                            }
+                        }
+                    }
+
+                    // 3. Filtered & Sorted Member Rows
+                    if visibleItems.isEmpty {
+                        Text("当前分组或搜索条件下暂无匹配节点")
+                            .font(.caption)
+                            .foregroundStyle(StudioTheme.inkMuted)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 16)
+                    } else {
+                        LazyVStack(spacing: 6) {
+                            ForEach(visibleItems) { node in
+                                nodeRow(source: source, node: node, activeGroupName: activeGroup?.name ?? "")
+                            }
                         }
                     }
                 }
                 .padding(14)
-                .background(StudioTheme.surfaceWell.opacity(max(0.28, viewModel.settings.cardOpacity * 0.78)))
+                .background(StudioTheme.surfaceWell.opacity(max(0.28, cardAlpha * 0.72)))
             }
         }
-        .background(StudioTheme.surface.opacity(viewModel.settings.cardOpacity), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(StudioTheme.hairline))
     }
 
-    private func nodeRow(source: MihomoProxySource, node: MihomoNode) -> some View {
+    private func groupChip(title: String, subtitle: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: isSelected ? .bold : .medium))
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        isSelected ? Color.black.opacity(0.20) : Color.white.opacity(0.08),
+                        in: Capsule()
+                    )
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(
+                isSelected ? AnyShapeStyle(StudioTheme.solarGradient) : AnyShapeStyle(StudioTheme.surface.opacity(max(0.45, cardAlpha))),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(isSelected ? Color.clear : StudioTheme.hairlineStrong, lineWidth: 1)
+            )
+            .foregroundStyle(isSelected ? .black.opacity(0.9) : StudioTheme.inkPrimary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func resolvedVisibleItems(
+        in source: MihomoProxySource,
+        activeGroup: MihomoNode?,
+        query: String,
+        sortOrder: ProxyNodeSortOrder
+    ) -> [MihomoNode] {
+        let byName = Dictionary(uniqueKeysWithValues: source.nodes.map { ($0.name, $0) })
+        let base: [MihomoNode]
+        if let activeGroup {
+            let memberNames = activeGroup.members.isEmpty
+                ? (MihomoRuntimeService.extractGroupMembers(from: source.rawConfigText, isJSON: source.configIsJSON)[activeGroup.name] ?? [])
+                : activeGroup.members
+            base = memberNames.compactMap { byName[$0] }.filter { !$0.isBuiltInControlNode }
+        } else {
+            base = source.leafNodes
+        }
+
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var filtered = base.filter { node in
+            q.isEmpty
+                || node.name.lowercased().contains(q)
+                || node.protocolType.lowercased().contains(q)
+                || source.name.lowercased().contains(q)
+        }
+
+        switch sortOrder {
+        case .defaultOrder:
+            break
+        case .nameAsc:
+            filtered.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .latencyAsc:
+            filtered.sort { lhs, rhs in
+                let l = (lhs.delayMs ?? Int.max) > 0 ? (lhs.delayMs ?? Int.max) : Int.max - 1
+                let r = (rhs.delayMs ?? Int.max) > 0 ? (rhs.delayMs ?? Int.max) : Int.max - 1
+                if l != r { return l < r }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        }
+        return filtered
+    }
+
+    private func collectLeafNodeNames(for group: MihomoNode, in source: MihomoProxySource) -> [String] {
+        let byName = Dictionary(uniqueKeysWithValues: source.nodes.map { ($0.name, $0) })
+        var visited = Set<String>()
+        var result: [String] = []
+        var seenLeaves = Set<String>()
+
+        func walk(_ node: MihomoNode) {
+            guard !visited.contains(node.name) else { return }
+            visited.insert(node.name)
+            if !node.isGroup {
+                if !node.isBuiltInControlNode && !seenLeaves.contains(node.name) {
+                    seenLeaves.insert(node.name)
+                    result.append(node.name)
+                }
+                return
+            }
+            let members = node.members.isEmpty
+                ? (MihomoRuntimeService.extractGroupMembers(from: source.rawConfigText, isJSON: source.configIsJSON)[node.name] ?? [])
+                : node.members
+            for m in members {
+                if let child = byName[m] {
+                    walk(child)
+                }
+            }
+        }
+        walk(group)
+        return result
+    }
+
+    private func nodeRow(source: MihomoProxySource, node: MihomoNode, activeGroupName: String) -> some View {
         let key = viewModel.nodeTestKey(sourceId: source.id, nodeName: node.name)
         let isTesting = viewModel.testingNodeKeys.contains(key)
         let isGlobal = viewModel.settings.globalMihomoSourceId == source.id && viewModel.settings.globalMihomoNodeName == node.name
@@ -437,13 +667,13 @@ struct MihomoProxyManagerView: View {
         }.count
 
         return HStack(spacing: 10) {
-            Text(node.isGroup ? "分组" : node.protocolType.uppercased())
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+            Text(node.isGroup ? node.groupStrategyLabel : node.protocolType.uppercased())
+                .font(.system(size: 9.5, weight: .bold, design: node.isGroup ? .default : .monospaced))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
                 .background((node.isGroup ? StudioTheme.iris : StudioTheme.solar).opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
                 .foregroundStyle(node.isGroup ? StudioTheme.iris : StudioTheme.amber)
-                .frame(minWidth: 56)
+                .frame(minWidth: 62)
 
             Text(node.name)
                 .font(.subheadline)
@@ -471,22 +701,28 @@ struct MihomoProxyManagerView: View {
 
             Spacer()
 
-            if let delay = node.delayMs {
-                if delay > 0 {
-                    Text("\(delay) ms")
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(delay < 300 ? StudioTheme.mint : (delay < 800 ? StudioTheme.amber : StudioTheme.coral))
-                        .frame(width: 58, alignment: .trailing)
-                } else {
-                    Text("超时")
-                        .font(.caption)
-                        .foregroundStyle(StudioTheme.coral)
-                        .frame(width: 58, alignment: .trailing)
+            if node.isGroup {
+                StudioSecondaryButton(title: "查看成员", systemImage: "chevron.right", compact: true) {
+                    selectedGroupBySource[source.id] = node.name
                 }
-            }
+            } else {
+                if let delay = node.delayMs {
+                    if delay > 0 {
+                        Text("\(delay) ms")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(delay < 300 ? StudioTheme.mint : (delay < 800 ? StudioTheme.amber : StudioTheme.coral))
+                            .frame(width: 58, alignment: .trailing)
+                    } else {
+                        Text("超时")
+                            .font(.caption)
+                            .foregroundStyle(StudioTheme.coral)
+                            .frame(width: 58, alignment: .trailing)
+                    }
+                }
 
-            StudioSecondaryButton(title: isTesting ? "测速中" : "测速", isDisabled: isTesting, compact: true) {
-                Task { await viewModel.testMihomoNodeDelay(source: source, nodeName: node.name) }
+                StudioSecondaryButton(title: isTesting ? "测速中" : "测速", isDisabled: isTesting, compact: true) {
+                    Task { await viewModel.testMihomoNodeDelay(source: source, nodeName: node.name) }
+                }
             }
 
             StudioSecondaryButton(title: "设为全局", compact: true) {
@@ -494,12 +730,16 @@ struct MihomoProxyManagerView: View {
             }
 
             StudioPrimaryButton(title: "分配", compact: true) {
-                assignTarget = AssignNodeTarget(source: source, preselectedNodeName: node.name)
+                assignTarget = AssignNodeTarget(
+                    source: source,
+                    preselectedGroupName: node.isGroup ? node.name : activeGroupName,
+                    preselectedNodeName: node.name
+                )
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(StudioTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8))
+        .background(StudioTheme.surfaceElevated.opacity(max(0.42, cardAlpha * 0.92)), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
     }
 
@@ -703,11 +943,12 @@ struct AddMihomoProxySheet: View {
     }
 }
 
-// MARK: - Assign Mihomo Node to Accounts Sheet (Unified StudioTheme)
+// MARK: - Two-Level Group -> Node Assign Sheet (Cockpit-Style Grouped Picker)
 
 struct AssignNodeTarget: Identifiable {
     let id = UUID()
     let source: MihomoProxySource
+    var preselectedGroupName: String = ""
     let preselectedNodeName: String
 }
 
@@ -716,55 +957,324 @@ struct AssignMihomoNodeSheet: View {
     let target: AssignNodeTarget
     @Environment(\.dismiss) private var dismiss
 
+    @State private var selectedGroupName: String
     @State private var selectedNodeName: String
+    @State private var groupSearch: String = ""
     @State private var nodeSearch: String = ""
+    @State private var sortOrder: ProxyNodeSortOrder = .defaultOrder
+    @State private var showGroupPickerPopover: Bool = false
     @State private var selectedAccountIds: Set<String>
     @State private var alsoSetGlobal: Bool = false
 
     init(viewModel: AppViewModel, target: AssignNodeTarget) {
         self.viewModel = viewModel
         self.target = target
+        _selectedGroupName = State(initialValue: target.preselectedGroupName)
         _selectedNodeName = State(initialValue: target.preselectedNodeName)
         _selectedAccountIds = State(initialValue: Set(viewModel.accounts.map(\.id)))
     }
 
-    private var filteredNodes: [MihomoNode] {
+    private var liveSource: MihomoProxySource {
+        viewModel.settings.mihomoSources.first(where: { $0.id == target.source.id }) ?? target.source
+    }
+
+    private var groups: [MihomoNode] {
+        liveSource.groupNodes
+    }
+
+    private var activeGroup: MihomoNode? {
+        guard !selectedGroupName.isEmpty else { return nil }
+        return groups.first(where: { $0.name == selectedGroupName })
+    }
+
+    private var selectedNodeObject: MihomoNode? {
+        liveSource.nodes.first(where: { $0.name == selectedNodeName })
+    }
+
+    private var filteredGroups: [MihomoNode] {
+        let q = groupSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return groups }
+        return groups.filter {
+            $0.name.lowercased().contains(q) || $0.groupStrategyLabel.lowercased().contains(q)
+        }
+    }
+
+    private var memberNodes: [MihomoNode] {
+        let byName = Dictionary(uniqueKeysWithValues: liveSource.nodes.map { ($0.name, $0) })
+        let base: [MihomoNode]
+        if let grp = activeGroup {
+            let names = grp.members.isEmpty
+                ? (MihomoRuntimeService.extractGroupMembers(from: liveSource.rawConfigText, isJSON: liveSource.configIsJSON)[grp.name] ?? [])
+                : grp.members
+            base = names.compactMap { byName[$0] }.filter { !$0.isBuiltInControlNode }
+        } else {
+            base = liveSource.leafNodes
+        }
+
         let q = nodeSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return target.source.nodes }
-        return target.source.nodes.filter { $0.name.lowercased().contains(q) }
+        var list = base.filter { node in
+            q.isEmpty || node.name.lowercased().contains(q) || node.protocolType.lowercased().contains(q)
+        }
+
+        switch sortOrder {
+        case .defaultOrder:
+            break
+        case .nameAsc:
+            list.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .latencyAsc:
+            list.sort { lhs, rhs in
+                let l = (lhs.delayMs ?? Int.max) > 0 ? (lhs.delayMs ?? Int.max) : Int.max - 1
+                let r = (rhs.delayMs ?? Int.max) > 0 ? (rhs.delayMs ?? Int.max) : Int.max - 1
+                if l != r { return l < r }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        }
+        return list
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             StudioSheetHeader(
                 icon: "arrow.triangle.branch",
-                title: "分配 Mihomo 代理节点",
-                subtitle: "将指定出口节点批量绑定给 Antigravity 账号",
-                badgeText: target.source.name
+                title: "分配代理",
+                subtitle: "按策略分组选择成员节点并批量绑定账号",
+                badgeText: liveSource.name
             ) { dismiss() }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("1. 选择出口节点")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(StudioTheme.inkSecondary)
-                StudioTextInput(placeholder: "过滤节点或策略组名称...", text: $nodeSearch)
-                Picker("", selection: $selectedNodeName) {
-                    ForEach(filteredNodes) { node in
-                        let delayLabel = node.delayMs.map { $0 > 0 ? " (\($0) ms)" : " (超时)" } ?? ""
-                        let tag = node.isGroup ? "分组" : node.protocolType.uppercased()
-                        Text("[\(tag)] \(node.name)\(delayLabel)")
-                            .tag(node.name)
+            // Current Selection Banner
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(StudioTheme.solar.opacity(0.16))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: selectedNodeObject?.isGroup == true ? "square.stack.3d.up" : "server.rack")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(StudioTheme.solar)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("当前选择出口")
+                        .font(.caption2)
+                        .foregroundStyle(StudioTheme.inkMuted)
+                    HStack(spacing: 6) {
+                        Text(selectedNodeName.isEmpty ? "请选择分组或成员节点" : selectedNodeName)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(StudioTheme.inkPrimary)
+                            .lineLimit(1)
+                        if let node = selectedNodeObject {
+                            Text(node.isGroup ? node.groupStrategyLabel : node.protocolType.uppercased())
+                                .font(.system(size: 9.5, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background((node.isGroup ? StudioTheme.iris : StudioTheme.solar).opacity(0.18), in: Capsule())
+                                .foregroundStyle(node.isGroup ? StudioTheme.iris : StudioTheme.amber)
+                        }
                     }
                 }
-                .labelsHidden()
+                Spacer()
+                if let delay = selectedNodeObject?.delayMs {
+                    Text(delay > 0 ? "\(delay) ms" : "超时")
+                        .font(.caption.monospacedDigit().weight(.bold))
+                        .foregroundStyle(delay > 0 ? (delay < 300 ? StudioTheme.mint : StudioTheme.amber) : StudioTheme.coral)
+                }
             }
-            .padding(12)
-            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
+            .padding(11)
+            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(StudioTheme.hairlineStrong))
 
+            // Level 1: Group Selector + Group Speed Test
+            if !groups.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. 分组")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(StudioTheme.inkSecondary)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            showGroupPickerPopover.toggle()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(activeGroup?.name ?? "全部节点")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(StudioTheme.inkPrimary)
+                                    .lineLimit(1)
+                                if let activeGroup {
+                                    Text(activeGroup.groupStrategyLabel)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(StudioTheme.iris.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(StudioTheme.iris)
+                                }
+                                Spacer()
+                                Image(systemName: showGroupPickerPopover ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(StudioTheme.inkSecondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8.5)
+                            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairlineStrong))
+                        }
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $showGroupPickerPopover, arrowEdge: .bottom) {
+                            groupPickerPopoverContent
+                                .preferredColorScheme(.dark)
+                        }
+
+                        StudioIconButton(
+                            systemName: "gauge.with.dots.needle.67percent",
+                            tooltip: "测速当前分组全部节点",
+                            size: 34
+                        ) {
+                            let names = memberNodes.filter { !$0.isGroup }.map(\.name)
+                            Task {
+                                await viewModel.testNodes(
+                                    names,
+                                    in: liveSource,
+                                    groupLabel: activeGroup?.name ?? liveSource.name
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Level 2: Searchable & Sortable Member Node List
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(groups.isEmpty ? "1. 选择出口节点" : "2. 节点（\(memberNodes.count)）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                    Spacer()
+                    HStack(spacing: 2) {
+                        ForEach(ProxyNodeSortOrder.allCases) { opt in
+                            let selected = sortOrder == opt
+                            Button {
+                                sortOrder = opt
+                            } label: {
+                                Text(opt.rawValue)
+                                    .font(.system(size: 10.5, weight: selected ? .bold : .medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(selected ? StudioTheme.solar.opacity(0.22) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                                    .foregroundStyle(selected ? StudioTheme.amber : StudioTheme.inkSecondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2)
+                    .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
+                }
+
+                StudioTextInput(placeholder: "搜索分组或节点...", text: $nodeSearch)
+
+                ScrollView {
+                    VStack(spacing: 4) {
+                        if let activeGroup {
+                            let isGroupChosen = selectedNodeName == activeGroup.name
+                            Button {
+                                selectedNodeName = activeGroup.name
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: isGroupChosen ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(isGroupChosen ? StudioTheme.solar : StudioTheme.inkMuted)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("直接使用分组策略：\(activeGroup.name)")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(StudioTheme.inkPrimary)
+                                        Text(activeGroup.groupStrategyLabel)
+                                            .font(.caption2)
+                                            .foregroundStyle(StudioTheme.iris)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(
+                                    isGroupChosen ? StudioTheme.solar.opacity(0.12) : StudioTheme.surfaceElevated,
+                                    in: RoundedRectangle(cornerRadius: 8)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(isGroupChosen ? StudioTheme.solar.opacity(0.55) : StudioTheme.hairline)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        ForEach(memberNodes) { node in
+                            let chosen = selectedNodeName == node.name
+                            let testKey = viewModel.nodeTestKey(sourceId: liveSource.id, nodeName: node.name)
+                            let isTesting = viewModel.testingNodeKeys.contains(testKey)
+                            HStack(spacing: 8) {
+                                Button {
+                                    selectedNodeName = node.name
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(chosen ? StudioTheme.solar : StudioTheme.inkMuted)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(node.name)
+                                                .font(.system(size: 12.5, weight: chosen ? .bold : .medium))
+                                                .foregroundStyle(StudioTheme.inkPrimary)
+                                                .lineLimit(1)
+                                            Text(node.isGroup ? node.groupStrategyLabel : node.protocolType.uppercased())
+                                                .font(.system(size: 10, design: node.isGroup ? .default : .monospaced))
+                                                .foregroundStyle(node.isGroup ? StudioTheme.iris : StudioTheme.inkMuted)
+                                        }
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if !node.isGroup {
+                                    if let delay = node.delayMs {
+                                        Text(delay > 0 ? "\(delay) ms" : "超时")
+                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(delay > 0 ? (delay < 300 ? StudioTheme.mint : StudioTheme.amber) : StudioTheme.coral)
+                                            .frame(width: 48, alignment: .trailing)
+                                    } else {
+                                        Text("-")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(StudioTheme.inkMuted)
+                                            .frame(width: 48, alignment: .trailing)
+                                    }
+
+                                    StudioIconButton(
+                                        systemName: "gauge.with.dots.needle.67percent",
+                                        tooltip: "测速此节点",
+                                        isLoading: isTesting,
+                                        size: 24
+                                    ) {
+                                        Task { await viewModel.testMihomoNodeDelay(source: liveSource, nodeName: node.name) }
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6.5)
+                            .background(
+                                chosen ? StudioTheme.solar.opacity(0.12) : StudioTheme.surfaceElevated,
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(chosen ? StudioTheme.solar.opacity(0.55) : StudioTheme.hairline)
+                            )
+                        }
+                    }
+                    .padding(2)
+                }
+                .frame(height: 175)
+                .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(StudioTheme.hairline))
+            }
+
+            // Level 3: Target Accounts Multi-Select
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("2. 绑定到 Antigravity 账号（已选 \(selectedAccountIds.count)/\(viewModel.accounts.count)）")
+                    Text("\(groups.isEmpty ? "2" : "3"). 绑定到账号（已选 \(selectedAccountIds.count)/\(viewModel.accounts.count)）")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(StudioTheme.inkSecondary)
                     Spacer()
@@ -795,16 +1305,25 @@ struct AssignMihomoNodeSheet: View {
                                     HStack(spacing: 8) {
                                         Image(systemName: checked ? "checkmark.square.fill" : "square")
                                             .foregroundStyle(checked ? StudioTheme.solar : StudioTheme.inkMuted)
+                                        AccountAvatarView(
+                                            email: acc.email,
+                                            notes: acc.notes,
+                                            image: viewModel.avatarImage(for: acc),
+                                            size: 22,
+                                            cornerRadius: 6
+                                        )
                                         Text(acc.email)
                                             .font(.subheadline)
                                             .foregroundStyle(StudioTheme.inkPrimary)
+                                            .lineLimit(1)
                                         Spacer()
                                         Text(ProxyResolver.displayBadge(for: acc, settings: viewModel.settings))
                                             .font(.caption2)
                                             .foregroundStyle(StudioTheme.inkMuted)
+                                            .lineLimit(1)
                                     }
                                     .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
+                                    .padding(.vertical, 6.5)
                                     .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 7))
                                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(checked ? StudioTheme.solar.opacity(0.4) : StudioTheme.hairline))
                                 }
@@ -812,7 +1331,7 @@ struct AssignMihomoNodeSheet: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 185)
+                    .frame(maxHeight: 145)
                 }
 
                 Toggle("同时设为全局默认出口", isOn: $alsoSetGlobal)
@@ -833,13 +1352,13 @@ struct AssignMihomoNodeSheet: View {
                 ) {
                     if !selectedAccountIds.isEmpty {
                         viewModel.assignMihomoNode(
-                            sourceId: target.source.id,
+                            sourceId: liveSource.id,
                             nodeName: selectedNodeName,
                             toAccountIds: selectedAccountIds
                         )
                     }
                     if alsoSetGlobal {
-                        viewModel.setGlobalMihomoNode(sourceId: target.source.id, nodeName: selectedNodeName)
+                        viewModel.setGlobalMihomoNode(sourceId: liveSource.id, nodeName: selectedNodeName)
                     }
                     dismiss()
                 }
@@ -847,7 +1366,79 @@ struct AssignMihomoNodeSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 530)
+        .frame(width: 560)
+        .background(StudioTheme.surface)
+    }
+
+    private var groupPickerPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            StudioTextInput(placeholder: "搜索分组...", text: $groupSearch)
+
+            ScrollView {
+                VStack(spacing: 4) {
+                    Button {
+                        selectedGroupName = ""
+                        showGroupPickerPopover = false
+                    } label: {
+                        HStack {
+                            Text("全部节点")
+                                .font(.subheadline.weight(selectedGroupName.isEmpty ? .bold : .medium))
+                                .foregroundStyle(StudioTheme.inkPrimary)
+                            Spacer()
+                            Text("\(liveSource.leafNodes.count) 节点")
+                                .font(.caption2)
+                                .foregroundStyle(StudioTheme.inkMuted)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            selectedGroupName.isEmpty ? StudioTheme.solar.opacity(0.16) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 7)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider().overlay(StudioTheme.hairline)
+
+                    ForEach(filteredGroups) { grp in
+                        let selected = selectedGroupName == grp.name
+                        Button {
+                            selectedGroupName = grp.name
+                            // If current node isn't in the newly picked group, default to the group itself
+                            let members = Set(grp.members)
+                            if !members.contains(selectedNodeName) && selectedNodeName != grp.name {
+                                selectedNodeName = grp.name
+                            }
+                            showGroupPickerPopover = false
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(grp.name)
+                                    .font(.subheadline.weight(selected ? .bold : .medium))
+                                    .foregroundStyle(StudioTheme.inkPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(grp.groupStrategyLabel)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(StudioTheme.iris.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(StudioTheme.iris)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                selected ? StudioTheme.solar.opacity(0.16) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 7)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(height: 260)
+        }
+        .padding(12)
+        .frame(width: 340)
         .background(StudioTheme.surface)
     }
 }

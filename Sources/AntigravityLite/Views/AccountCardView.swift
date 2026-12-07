@@ -13,12 +13,14 @@ struct AccountCardView: View {
     let isCurrent: Bool
     let isSelected: Bool
     let isRefreshing: Bool
+    let hasTwoFactor: Bool
     let proxyBadge: String
     let hasCustomProxy: Bool
     let compact: Bool
 
     let onToggleSelect: () -> Void
     let onSwitch: () -> Void
+    let onCopyTwoFactor: (() -> Void)?
     let onRefresh: () -> Void
     let onReauth: () -> Void
     let onEdit: () -> Void
@@ -65,7 +67,7 @@ struct AccountCardView: View {
             Button("删除 \(account.email)", role: .destructive) { onDelete() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("仅从 Antigravity Lite 本地列表中移除，不会影响 Cockpit Tools 数据或 Google 账号本身。")
+            Text("仅从哈基米账号管理助手本地列表中移除，不会影响 Cockpit Tools 数据或 Google 账号本身。")
         }
     }
 
@@ -209,6 +211,16 @@ struct AccountCardView: View {
                 }
                 .buttonStyle(.plain)
                 .help("选择 Antigravity 桌面端或 CLI 切号 / 启动")
+
+                if hasTwoFactor, let onCopyTwoFactor {
+                    StudioIconButton(
+                        systemName: "lock.shield.fill",
+                        tooltip: "一键复制此账号当前 2FA 验证码",
+                        hoverTint: StudioTheme.mint,
+                        size: 28,
+                        action: onCopyTwoFactor
+                    )
+                }
 
                 StudioIconButton(
                     systemName: "arrow.clockwise",
@@ -363,6 +375,15 @@ struct AccountCardView: View {
                     }
                     .buttonStyle(.plain)
 
+                    if hasTwoFactor, let onCopyTwoFactor {
+                        StudioIconButton(
+                            systemName: "lock.shield.fill",
+                            tooltip: "一键复制 2FA 验证码",
+                            hoverTint: StudioTheme.mint,
+                            size: 28,
+                            action: onCopyTwoFactor
+                        )
+                    }
                     StudioIconButton(systemName: "arrow.clockwise", tooltip: "刷新配额", isLoading: isRefreshing, size: 28, action: onRefresh)
                     StudioIconButton(systemName: "key", tooltip: "重新授权", size: 28, action: onReauth)
                     StudioIconButton(systemName: "slider.horizontal.3", tooltip: "编辑备注与代理", size: 28, action: onEdit)

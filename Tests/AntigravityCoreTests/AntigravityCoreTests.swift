@@ -480,4 +480,84 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertEqual(acc.email, "test@gmail.com")
         XCTAssertNil(acc.avatarURL)
     }
+
+    func testMihomoInlineAndBlockGroupMemberExtractionAndPassRuleFilter() {
+        let yaml = """
+        proxy-groups:
+            - { name: '⚡ 智能优选', type: load-balance, proxies: [节点A, '节点B', DIRECT, PASS-RULE, REJECT] }
+            - { name: 苏菲家宽, type: select, proxies: ['⚡ 智能优选', '🇭🇰 香港节点', 节点A] }
+            - name: 🇭🇰 香港节点
+              type: url-test
+              proxies:
+                - 节点B
+                - PASS-RULE
+        """
+        let map = MihomoRuntimeService.extractGroupMembers(from: yaml, isJSON: false)
+        XCTAssertEqual(map["⚡ 智能优选"], ["节点A", "节点B"])
+        XCTAssertEqual(map["苏菲家宽"], ["⚡ 智能优选", "🇭🇰 香港节点", "节点A"])
+        XCTAssertEqual(map["🇭🇰 香港节点"], ["节点B"])
+
+        // Verify PASS-RULE is stripped by controller response parser and group members are preserved
+        let controllerResp: [String: Any] = [
+            "proxies": [
+                "GLOBAL": ["type": "Selector", "all": ["DIRECT", "PASS-RULE", "节点A", "🇭🇰 香港节点"]],
+                "PASS-RULE": ["type": "PassRule"],
+                "节点A": ["type": "Vless"],
+                "🇭🇰 香港节点": ["type": "URLTest", "all": ["节点A", "PASS-RULE", "DIRECT"]]
+            ]
+        ]
+        let parsed = MihomoRuntimeService.parseControllerProxiesResponse(controllerResp)
+        XCTAssertFalse(parsed.contains(where: { $0.name == "PASS-RULE" }))
+        let hkGroup = parsed.first(where: { $0.name == "🇭🇰 香港节点" })
+        XCTAssertEqual(hkGroup?.members, ["节点A"])
+        XCTAssertEqual(hkGroup?.groupStrategyLabel, "自动测速")
+    }
+
+    func testTwoFactorRFC6238AndOtpAuthAndGoogleMigrationParsing() throws {
+        // RFC 6238 SHA1 test vector: secret = "12345678901234567890" -> Base32 "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", T=59 -> 94287082 (8 digits) / 287082 (6 digits)
+        let entry8 = TwoFactorEntry(
+            issuer: "Google",
+            label: "alice@gmail.com",
+            secret: "GEZD GNBV GY3T QOJQ GEZD GNBV GY3T QOJQ",
+            digits: 8,
+            period: 30,
+            algorithm: .sha1
+        )
+        let code8 = TwoFactorService.generateCode(for: entry8, at: Date(timeIntervalSince1970: 59))
+        XCTAssertEqual(code8?.code, "94287082")
+
+        let entry6 = TwoFactorEntry(issuer: "Google", label: "alice@gmail.com", secret: entry8.secret, digits: 6, period: 30, algorithm: .sha1)
+        let code6 = TwoFactorService.generateCode(for: entry6, at: Date(timeIntervalSince1970: 59))
+        XCTAssertEqual(code6?.code, "287082")
+        XCTAssertEqual(code6?.formatted, "287 082")
+
+        // otpauth:// URI parse & export round-trip
+        let uri = "otpauth://totp/Google:bob%40gmail.com?secret=JBSWY3DPEHPK3PXP&issuer=Google&digits=6&period=30"
+        let parsed = try TwoFactorService.parseImportInput(uri)
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].issuer, "Google")
+        XCTAssertEqual(parsed[0].label, "bob@gmail.com")
+        XCTAssertEqual(parsed[0].secret, "JBSWY3DPEHPK3PXP")
+        let exported = TwoFactorService.exportOtpAuthURI(for: parsed[0])
+        XCTAssertTrue(exported.contains("secret=JBSWY3DPEHPK3PXP"))
+
+        // Google Authenticator otpauth-migration:// protobuf payload
+        // Build minimal MigrationPayload { otp_parameters [field 1] { secret [1]: "Hello!" (base32 JBSWY3DP), name [2]: "carol@gmail.com", issuer [3]: "Google", type [6]: 2 } }
+        var inner: [UInt8] = []
+        let secretRaw = Array("Hello!".utf8)
+        inner.append(contentsOf: [0x0a, UInt8(secretRaw.count)] + secretRaw)
+        let nameRaw = Array("carol@gmail.com".utf8)
+        inner.append(contentsOf: [0x12, UInt8(nameRaw.count)] + nameRaw)
+        let issuerRaw = Array("Google".utf8)
+        inner.append(contentsOf: [0x1a, UInt8(issuerRaw.count)] + issuerRaw)
+        inner.append(contentsOf: [0x30, 0x02])
+        var outer: [UInt8] = [0x0a, UInt8(inner.count)]
+        outer.append(contentsOf: inner)
+        let b64 = Data(outer).base64EncodedString().addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        let migrated = try TwoFactorService.parseImportInput("otpauth-migration://offline?data=\(b64)")
+        XCTAssertEqual(migrated.count, 1)
+        XCTAssertEqual(migrated[0].label, "carol@gmail.com")
+        XCTAssertEqual(migrated[0].issuer, "Google")
+        XCTAssertEqual(migrated[0].secret, TwoFactorService.encodeBase32(Data(secretRaw)))
+    }
 }

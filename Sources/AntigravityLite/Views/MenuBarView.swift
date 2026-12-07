@@ -41,15 +41,9 @@ struct MenuBarView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
-                    Text("Antigravity")
+                    Text("哈基米账号管理助手")
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(StudioTheme.inkPrimary)
-                    Text("LITE")
-                        .font(.system(size: 8.5, weight: .black, design: .monospaced))
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1.5)
-                        .background(StudioTheme.solar.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
-                        .foregroundStyle(StudioTheme.solar)
                 }
 
                 if let current = viewModel.currentAccount,

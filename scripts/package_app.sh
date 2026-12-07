@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Antigravity Lite"
+APP_NAME="哈基米账号管理助手"
 BUNDLE_NAME="AntigravityLite"
 BUILD_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
@@ -231,7 +231,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>Antigravity Lite</string>
+    <string>哈基米账号管理助手</string>
     <key>CFBundleExecutable</key>
     <string>AntigravityLite</string>
     <key>CFBundleIconFile</key>
@@ -241,7 +241,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Antigravity Lite</string>
+    <string>哈基米账号管理助手</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -253,7 +253,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Antigravity Lite 需要通过 AppleScript 在终端或 iTerm2 中启动 Antigravity CLI (agy)。</string>
+    <string>哈基米账号管理助手需要通过 AppleScript 在终端或 iTerm2 中启动 Antigravity CLI (agy)。</string>
 </dict>
 </plist>
 PLIST

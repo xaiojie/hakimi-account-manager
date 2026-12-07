@@ -41,10 +41,13 @@ struct MainView: View {
                     .fill(StudioTheme.hairline)
                     .frame(height: 1)
 
-                if viewModel.activeSection == .accounts {
+                switch viewModel.activeSection {
+                case .accounts:
                     accountsCanvas
-                } else {
+                case .proxy:
                     MihomoProxyManagerView(viewModel: viewModel)
+                case .twoFactor:
+                    TwoFactorManagerView(viewModel: viewModel)
                 }
             }
 
@@ -82,6 +85,14 @@ struct MainView: View {
         }
         .sheet(isPresented: $viewModel.showSettingsSheet) {
             SettingsSheet(viewModel: viewModel)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $viewModel.showAddTwoFactorSheet) {
+            AddTwoFactorSheet(viewModel: viewModel)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(item: $viewModel.editingTwoFactorEntry) { entry in
+            EditTwoFactorSheet(viewModel: viewModel, entry: entry)
                 .preferredColorScheme(.dark)
         }
     }
@@ -150,17 +161,10 @@ struct MainView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 0.5) {
-                        HStack(spacing: 5) {
-                            Text("Antigravity")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(StudioTheme.inkPrimary)
-                            Text("LITE")
-                                .font(.system(size: 8.5, weight: .black, design: .monospaced))
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1.5)
-                                .background(StudioTheme.solar.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
-                                .foregroundStyle(StudioTheme.solar)
-                        }
+                        Text("哈基米账号管理助手")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(StudioTheme.inkPrimary)
+                            .lineLimit(1)
                         if let current = viewModel.currentAccount,
                            let stats = viewModel.activeRouteStats(for: current) {
                             let isBoundLive = viewModel.runningDesktopProxyStatus?.activePort == stats.port
@@ -180,7 +184,7 @@ struct MainView: View {
 
             Spacer(minLength: 10)
 
-            // Center: Floating Glass-Bordered Segmented Switcher
+            // Center: Floating Glass-Bordered Segmented Switcher (Accounts / Mihomo Proxy / 2FA)
             HStack(spacing: 4) {
                 capsuleTab(
                     section: .accounts,
@@ -194,6 +198,12 @@ struct MainView: View {
                     icon: "dot.radiowaves.left.and.right",
                     badge: viewModel.mihomoStatus.isInstalled ? "\(viewModel.settings.mihomoSources.count)" : "未装"
                 )
+                capsuleTab(
+                    section: .twoFactor,
+                    title: "2FA 验证",
+                    icon: "lock.shield",
+                    badge: "\(viewModel.twoFactorItems.count)"
+                )
             }
             .padding(3.5)
             .background(StudioTheme.surfaceWell.opacity(wellOpacity), in: Capsule())
@@ -203,7 +213,8 @@ struct MainView: View {
 
             // Right: Contextual Actions + Quick Transparency Control + Settings
             HStack(spacing: 7) {
-                if viewModel.activeSection == .accounts {
+                switch viewModel.activeSection {
+                case .accounts:
                     if viewModel.hasCockpitImportAvailable {
                         StudioIconButton(
                             systemName: "arrow.down.to.line",
@@ -234,7 +245,8 @@ struct MainView: View {
                         .foregroundStyle(.black.opacity(0.9))
                     }
                     .buttonStyle(.plain)
-                } else {
+
+                case .proxy:
                     if viewModel.hasCockpitProxyImportAvailable {
                         Button {
                             Task { await viewModel.importCockpitProxySources() }
@@ -242,7 +254,7 @@ struct MainView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "square.and.arrow.down")
                                     .font(.system(size: 11))
-                                Text("导入 Cockpit 订阅")
+                                Text("导入 Cockpit")
                                     .font(.system(size: 12, weight: .medium))
                             }
                             .padding(.horizontal, 10)
@@ -271,6 +283,23 @@ struct MainView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!viewModel.mihomoStatus.isInstalled)
+
+                case .twoFactor:
+                    Button {
+                        viewModel.showAddTwoFactorSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11.5, weight: .bold))
+                            Text("添加 2FA")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .background(StudioTheme.solarGradient, in: Capsule())
+                        .foregroundStyle(.black.opacity(0.9))
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 // Quick Appearance / Transparency Popover Button
@@ -567,6 +596,20 @@ struct MainView: View {
                         Text("积分 \(account.quota?.creditsRemaining ?? 0)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(StudioTheme.inkMuted)
+                        if let tfa = viewModel.twoFactorEntry(for: account) {
+                            Button {
+                                viewModel.copyTwoFactorCode(for: tfa)
+                            } label: {
+                                Label("复制 2FA", systemImage: "lock.shield.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(StudioTheme.mint.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(StudioTheme.mint)
+                            }
+                            .buttonStyle(.plain)
+                            .help("一键复制此账号当前 2FA 动态验证码")
+                        }
                     }
                 }
             }
@@ -702,8 +745,8 @@ struct MainView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(StudioTheme.surfaceWell.opacity(max(0.45, cardAlpha)), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
+            .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong.opacity(0.9)))
             .frame(maxWidth: 250)
 
             // Contextual Batch Controls
@@ -807,13 +850,15 @@ struct MainView: View {
     }
 
     private func makeCard(account: AntigravityAccount, compact: Bool) -> some View {
-        AccountCardView(
+        let linked2FA = viewModel.twoFactorEntry(for: account)
+        return AccountCardView(
             account: account,
             avatarImage: viewModel.avatarImage(for: account),
             cardOpacity: cardAlpha,
             isCurrent: viewModel.isCurrent(account),
             isSelected: viewModel.selectedAccountIds.contains(account.id),
             isRefreshing: viewModel.refreshingAccountIds.contains(account.id),
+            hasTwoFactor: linked2FA != nil,
             proxyBadge: ProxyResolver.displayBadge(for: account, settings: viewModel.settings),
             hasCustomProxy: account.proxyConfig.mode != .followGlobal || viewModel.settings.globalMihomoSourceId != nil || !viewModel.settings.globalProxyURL.isEmpty,
             compact: compact,
@@ -822,6 +867,7 @@ struct MainView: View {
                 viewModel.switchError = nil
                 viewModel.switchSheetAccount = account
             },
+            onCopyTwoFactor: linked2FA.map { entry in { viewModel.copyTwoFactorCode(for: entry) } },
             onRefresh: { Task { await viewModel.refreshQuota(for: account) } },
             onReauth: { viewModel.beginOAuth(reauthorizeAccount: account) },
             onEdit: { viewModel.editSheetAccount = account },
@@ -859,9 +905,9 @@ struct MainView: View {
                     .font(.system(size: 30, weight: .bold))
                     .foregroundStyle(StudioTheme.solarGradient)
             }
-            Text("Antigravity Lite")
+            Text("哈基米账号管理助手")
                 .font(.title2.bold())
-            Text("轻量级 macOS 原生 Antigravity 桌面端 & CLI (`agy`) 账号驾驶舱，内置 Mihomo 订阅代理内核。")
+            Text("轻量级 macOS 原生 Antigravity 桌面端 & CLI (`agy`) 账号驾驶舱，内置 Mihomo 分组代理内核与 2FA 两步验证。")
                 .font(.subheadline)
                 .foregroundStyle(StudioTheme.inkSecondary)
                 .multilineTextAlignment(.center)

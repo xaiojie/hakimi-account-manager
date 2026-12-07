@@ -6,6 +6,7 @@ import Observation
 public enum MainSection: String, CaseIterable, Identifiable {
     case accounts = "账号管理"
     case proxy = "代理管理"
+    case twoFactor = "2FA 验证"
 
     public var id: String { rawValue }
 }
@@ -38,6 +39,7 @@ public final class AppViewModel {
     public var currentAccountId: String?
     public var systemActiveEmail: String?
     public var settings: AppSettings = AppSettings()
+    public var twoFactorItems: [TwoFactorEntry] = []
 
     // Mihomo Kernel & Subscription State
     public var mihomoStatus: MihomoEngineStatus = MihomoEngineStatus(isInstalled: false)
@@ -69,6 +71,8 @@ public final class AppViewModel {
     public var showBatchProxySheet: Bool = false
     public var showAddMihomoProxySheet: Bool = false
     public var showSettingsSheet: Bool = false
+    public var showAddTwoFactorSheet: Bool = false
+    public var editingTwoFactorEntry: TwoFactorEntry?
 
     // Active OAuth Session
     public var oauthSession: OAuthSessionInfo?
@@ -160,8 +164,29 @@ public final class AppViewModel {
         self.accounts = state.accounts
         self.currentAccountId = state.currentAccountId
         self.settings = state.settings
+        self.twoFactorItems = state.twoFactorItems
 
         var settingsChanged = false
+        // Backfill proxy group members & strip legacy built-in control nodes (e.g. PASS-RULE)
+        for sIdx in settings.mihomoSources.indices {
+            let source = settings.mihomoSources[sIdx]
+            let needsMembers = source.nodes.contains { $0.isGroup && $0.members.isEmpty }
+            let hasControlNodes = source.nodes.contains { $0.isBuiltInControlNode }
+            if needsMembers || hasControlNodes {
+                let extracted = needsMembers
+                    ? MihomoRuntimeService.extractGroupMembers(from: source.rawConfigText, isJSON: source.configIsJSON)
+                    : [:]
+                var cleaned: [MihomoNode] = []
+                for var node in source.nodes where !node.isBuiltInControlNode {
+                    if node.isGroup && node.members.isEmpty, let m = extracted[node.name] {
+                        node.members = m
+                    }
+                    cleaned.append(node)
+                }
+                settings.mihomoSources[sIdx].nodes = cleaned
+                settingsChanged = true
+            }
+        }
         if settings.desktopLaunchPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let detectedDesktop = AntigravityLauncherService.detectDesktopPath() {
             settings.desktopLaunchPath = detectedDesktop
@@ -377,7 +402,8 @@ public final class AppViewModel {
             version: 1,
             currentAccountId: currentAccountId,
             accounts: accounts,
-            settings: settings
+            settings: settings,
+            twoFactorItems: twoFactorItems
         )
         do {
             try store.save(state)
@@ -576,12 +602,20 @@ public final class AppViewModel {
     }
 
     public func testAllNodes(in source: MihomoProxySource) async {
+        await testNodes(source.leafNodes.map(\.name), in: source, groupLabel: source.name)
+    }
+
+    public func testNodes(_ nodeNames: [String], in source: MihomoProxySource, groupLabel: String? = nil) async {
         guard mihomoStatus.binaryPath != nil, mihomoStatus.isInstalled else {
             showToast("请先安装 Mihomo 内核", isError: true)
             return
         }
-        let targets = source.leafNodes
-        guard !targets.isEmpty else { return }
+        let leafSet = Set(source.leafNodes.map(\.name))
+        let targets = nodeNames.filter { leafSet.contains($0) }
+        guard !targets.isEmpty else {
+            showToast("当前分组下没有可直接测速的叶子节点", isError: true)
+            return
+        }
 
         let maxConcurrency = 6
         await withTaskGroup(of: Void.self) { group in
@@ -589,19 +623,20 @@ public final class AppViewModel {
             for _ in 0..<min(maxConcurrency, targets.count) {
                 if let next = iterator.next() {
                     group.addTask { [weak self] in
-                        await self?.testMihomoNodeDelay(source: source, nodeName: next.name)
+                        await self?.testMihomoNodeDelay(source: source, nodeName: next)
                     }
                 }
             }
             while await group.next() != nil {
                 if let next = iterator.next() {
                     group.addTask { [weak self] in
-                        await self?.testMihomoNodeDelay(source: source, nodeName: next.name)
+                        await self?.testMihomoNodeDelay(source: source, nodeName: next)
                     }
                 }
             }
         }
-        showToast("已完成「\(source.name)」\(targets.count) 个节点测速")
+        let label = groupLabel ?? source.name
+        showToast("已完成「\(label)」\(targets.count) 个节点测速")
     }
 
     private func updateNodeDelay(sourceId: UUID, nodeName: String, delayMs: Int) {
@@ -1090,5 +1125,80 @@ public final class AppViewModel {
             try? await Task.sleep(for: .seconds(isError ? 5 : 3))
             if !Task.isCancelled { self?.toast = nil }
         }
+    }
+
+    // MARK: - 2FA (TOTP) Management
+
+    public func twoFactorEntry(for account: AntigravityAccount) -> TwoFactorEntry? {
+        if let bound = twoFactorItems.first(where: { $0.linkedAccountId == account.id }) {
+            return bound
+        }
+        return twoFactorItems.first(where: {
+            $0.label.caseInsensitiveCompare(account.email) == .orderedSame
+        })
+    }
+
+    public func addTwoFactorEntries(_ incoming: [TwoFactorEntry]) {
+        guard !incoming.isEmpty else { return }
+        var added = 0
+        var updated = 0
+        for var entry in incoming {
+            entry.secret = TwoFactorService.normalizeBase32(entry.secret)
+            if entry.linkedAccountId == nil,
+               let match = accounts.first(where: { $0.email.caseInsensitiveCompare(entry.label) == .orderedSame }) {
+                entry.linkedAccountId = match.id
+            }
+            if let idx = twoFactorItems.firstIndex(where: {
+                $0.secret == entry.secret && $0.label.caseInsensitiveCompare(entry.label) == .orderedSame
+            }) {
+                var merged = twoFactorItems[idx]
+                merged.issuer = entry.issuer
+                merged.label = entry.label
+                merged.digits = entry.digits
+                merged.period = entry.period
+                merged.algorithm = entry.algorithm
+                if entry.linkedAccountId != nil { merged.linkedAccountId = entry.linkedAccountId }
+                if let notes = entry.notes, !notes.isEmpty { merged.notes = notes }
+                twoFactorItems[idx] = merged
+                updated += 1
+            } else {
+                twoFactorItems.append(entry)
+                added += 1
+            }
+        }
+        persist()
+        if added > 0 && updated > 0 {
+            showToast("2FA 导入完成：新增 \(added) 条，更新 \(updated) 条")
+        } else if added > 0 {
+            showToast("已添加 \(added) 条 2FA 验证器")
+        } else {
+            showToast("已更新 \(updated) 条 2FA 验证器")
+        }
+    }
+
+    public func updateTwoFactorEntry(_ updated: TwoFactorEntry) {
+        if let idx = twoFactorItems.firstIndex(where: { $0.id == updated.id }) {
+            var cleaned = updated
+            cleaned.secret = TwoFactorService.normalizeBase32(updated.secret)
+            twoFactorItems[idx] = cleaned
+            persist()
+            showToast("已保存 2FA 条目：\(cleaned.displayTitle)")
+        }
+    }
+
+    public func deleteTwoFactorEntry(_ entry: TwoFactorEntry) {
+        twoFactorItems.removeAll { $0.id == entry.id }
+        persist()
+        showToast("已删除 2FA 条目：\(entry.displayTitle)")
+    }
+
+    public func copyTwoFactorCode(for entry: TwoFactorEntry) {
+        guard let result = TwoFactorService.generateCode(for: entry) else {
+            showToast("2FA 密钥无效，无法生成验证码", isError: true)
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(result.code, forType: .string)
+        showToast("已复制验证码 \(result.code)（剩余 \(result.remainingSeconds)s）")
     }
 }

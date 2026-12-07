@@ -386,7 +386,7 @@ public final class GoogleOAuthService: @unchecked Sendable {
             self.sendHTTPResponse(
                 connection: connection,
                 status: "200 OK",
-                html: Self.htmlPage(title: "授权成功", body: "已完成 Google OAuth 授权，你可以关闭此标签页并返回 Antigravity Lite。")
+                html: Self.htmlPage(title: "授权成功", body: "已完成 Google OAuth 授权，你可以关闭此标签页并返回哈基米账号管理助手。")
             )
             self.resumeCallback(.success((code: code, state: state)))
         }
