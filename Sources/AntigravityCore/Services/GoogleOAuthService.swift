@@ -369,7 +369,7 @@ public final class GoogleOAuthService: @unchecked Sendable {
                 self.sendHTTPResponse(
                     connection: connection,
                     status: "400 Bad Request",
-                    html: Self.htmlPage(title: "授权失败", body: "Google 返回错误：\(error)，你可以关闭此标签页并返回 Antigravity Lite。")
+                    html: Self.htmlPage(title: "授权失败", body: "Google 返回错误：\(error)，你可以关闭此标签页并返回哈基米账号管理助手。")
                 )
                 self.resumeCallback(.failure(OAuthError.invalidCallback(error)))
                 return

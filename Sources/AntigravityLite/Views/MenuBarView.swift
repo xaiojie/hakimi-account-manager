@@ -14,6 +14,11 @@ struct MenuBarView: View {
                 activeAccountCard(current)
             }
 
+            if let recommended = viewModel.recommendedBestAccount,
+               viewModel.isCurrentAccountLowQuota || (recommended.minPercentage >= 80 && (viewModel.currentAccount?.quota?.lowestPercentage ?? 100) < recommended.minPercentage) {
+                smartSwitchBanner(recommended)
+            }
+
             accountListSection
 
             Divider().overlay(StudioTheme.hairline)
@@ -49,17 +54,36 @@ struct MenuBarView: View {
                 if let current = viewModel.currentAccount,
                    let stats = viewModel.activeRouteStats(for: current) {
                     let isBoundLive = viewModel.runningDesktopProxyStatus?.activePort == stats.port
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
-                            .frame(width: 5.5, height: 5.5)
-                        Text("127.0.0.1:\(String(stats.port))")
-                        if stats.totalConnections > 0 {
-                            Text("· \(stats.totalConnections) 连接")
+                    HStack(spacing: 5) {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                                .frame(width: 5.5, height: 5.5)
+                            Text("127.0.0.1:\(String(stats.port))")
+                            if stats.totalConnections > 0 {
+                                Text("· \(stats.totalConnections) 连接")
+                            }
                         }
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+
+                        Button {
+                            viewModel.copyProxyEnvCommand(for: current)
+                        } label: {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 8.5))
+                                Text("复制代理")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.white.opacity(0.08), in: Capsule())
+                            .foregroundStyle(StudioTheme.inkSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("复制 export http_proxy / https_proxy / all_proxy 到剪贴板")
                     }
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
                 } else {
                     Text("代理待机 · 共 \(viewModel.accounts.count) 个账号")
                         .font(.system(size: 10))
@@ -136,6 +160,68 @@ struct MenuBarView: View {
                         .foregroundStyle(StudioTheme.inkSecondary)
                         .lineLimit(1)
                 }
+
+                Spacer(minLength: 0)
+            }
+
+            // Quick utility pills: live 2FA copy & real exit IP check
+            HStack(spacing: 6) {
+                if let tfa = viewModel.twoFactorEntry(for: account) {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        let totp = TwoFactorService.generateCode(for: tfa, at: context.date)
+                        Button {
+                            viewModel.copyTwoFactorCode(for: tfa)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "lock.shield.fill")
+                                    .font(.system(size: 9))
+                                Text(totp?.formatted ?? "2FA")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                if let remaining = totp?.remainingSeconds {
+                                    Text("\(remaining)s")
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .opacity(0.75)
+                                }
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(StudioTheme.mint.opacity(0.15), in: Capsule())
+                            .foregroundStyle(StudioTheme.mint)
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击一键复制当前账号 2FA 验证码")
+                    }
+                }
+
+                let isCheckingExit = viewModel.checkingExitAccountIds.contains(account.id)
+                let exitInfo = viewModel.exitInfoByAccountId[account.id]
+                Button {
+                    Task { await viewModel.checkExitIP(for: account) }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isCheckingExit {
+                            ProgressView().controlSize(.mini).scaleEffect(0.7)
+                            Text("验真中...")
+                        } else if let exitInfo {
+                            Text("\(exitInfo.flagEmoji) \(exitInfo.localizedCountryName) · \(exitInfo.latencyMs)ms")
+                        } else {
+                            Image(systemName: "globe.asia.australia")
+                                .font(.system(size: 9))
+                            Text("出口验真")
+                        }
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        (exitInfo?.isRestrictedRegion == true ? StudioTheme.coral : StudioTheme.sky).opacity(0.15),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(exitInfo?.isRestrictedRegion == true ? StudioTheme.coral : StudioTheme.sky)
+                }
+                .buttonStyle(.plain)
+                .disabled(isCheckingExit)
+                .help(exitInfo?.detailTooltip ?? "检测当前隧道真实出口 IP、国家/地区与延迟")
 
                 Spacer(minLength: 0)
             }
@@ -231,6 +317,43 @@ struct MenuBarView: View {
                     lineWidth: 1
                 )
         )
+    }
+
+    private func smartSwitchBanner(_ candidate: RecommendedAccountCandidate) -> some View {
+        Button {
+            Task { await viewModel.switchToBestRecommendedAccount() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(StudioTheme.solar)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(viewModel.isCurrentAccountLowQuota ? "当前配额偏低 · 一键切满血号" : "推荐切至满血账号")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(StudioTheme.inkPrimary)
+                    Text(candidate.shortSummary)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text("切换")
+                    .font(.system(size: 10, weight: .bold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(StudioTheme.solarGradient, in: Capsule())
+                    .foregroundStyle(.black.opacity(0.9))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(StudioTheme.solar.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(StudioTheme.solar.opacity(0.32), lineWidth: 0.9)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.isSwitching)
     }
 
     // MARK: - Account List (Fixed Non-Collapsing Layout inside MenuBarExtra)

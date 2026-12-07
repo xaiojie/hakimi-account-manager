@@ -74,11 +74,47 @@ struct MihomoProxyManagerView: View {
                 Text("代理中心")
                     .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(StudioTheme.inkPrimary)
-                Text("管理代理订阅与 Mihomo 内核、按分组浏览节点、真实测速与账号出口绑定。")
+                Text("管理代理订阅与 Mihomo 内核、按分组浏览节点、真实出口验真与同组自动优选。")
                     .font(.caption)
                     .foregroundStyle(StudioTheme.inkSecondary)
             }
             Spacer()
+
+            HStack(spacing: 8) {
+                if let exitInfo = viewModel.globalExitInfo {
+                    Text(exitInfo.compactBadge)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            (exitInfo.isRestrictedRegion ? StudioTheme.coral : StudioTheme.mint).opacity(0.16),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(exitInfo.isRestrictedRegion ? StudioTheme.coral : StudioTheme.mint)
+                        .help(exitInfo.detailTooltip)
+                }
+
+                StudioSecondaryButton(
+                    title: viewModel.isCheckingGlobalExit ? "验真中..." : "出口 IP 验真",
+                    systemImage: "globe.asia.australia",
+                    isDisabled: viewModel.isCheckingGlobalExit,
+                    compact: true
+                ) {
+                    Task { await viewModel.checkGlobalExitIP() }
+                }
+
+                if let active = viewModel.currentAccount {
+                    StudioSecondaryButton(
+                        title: viewModel.isFindingFailover ? "优选中..." : "优选同组最快",
+                        systemImage: "bolt.horizontal.fill",
+                        isDisabled: viewModel.isFindingFailover,
+                        compact: true
+                    ) {
+                        Task { await viewModel.autoSelectFastestNodeInSameGroup(for: active) }
+                    }
+                    .help("对当前账号所在代理组/同地区候选节点自动测速，并切换至最快可用节点")
+                }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

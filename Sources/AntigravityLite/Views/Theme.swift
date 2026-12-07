@@ -22,6 +22,7 @@ enum StudioTheme {
     static let mint = Color(red: 0.176, green: 0.831, blue: 0.655)            // #2DD4A7
     static let coral = Color(red: 0.961, green: 0.314, blue: 0.357)           // #F5505B
     static let iris = Color(red: 0.620, green: 0.490, blue: 0.980)            // #9E7DFA
+    static let sky = Color(red: 0.282, green: 0.725, blue: 0.961)             // #48B9F5
 
     static let solarGradient = LinearGradient(
         colors: [solar, amber],

@@ -481,6 +481,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var backgroundOpacity: Double
     public var cardOpacity: Double
     public var skippedUpdateVersion: String
+    public var launchAtLogin: Bool
+    public var silentStartInMenuBar: Bool
+    public var confirmQuitWhenProxyActive: Bool
+    public var lowQuotaNotificationEnabled: Bool
+    public var lowQuotaThresholdPercent: Int
+    public var didMigrateDefaultAutoRefresh: Bool
 
     public init(
         desktopLaunchPath: String = "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
@@ -494,11 +500,17 @@ public struct AppSettings: Codable, Equatable, Sendable {
         mihomoSources: [MihomoProxySource] = [],
         customMihomoBinaryPath: String = "",
         proxyPresets: [ProxyPreset] = [],
-        autoRefreshMinutes: Int = 0,
+        autoRefreshMinutes: Int = 15,
         backgroundImagePath: String = "",
         backgroundOpacity: Double = 0.72,
         cardOpacity: Double = 0.62,
-        skippedUpdateVersion: String = ""
+        skippedUpdateVersion: String = "",
+        launchAtLogin: Bool = false,
+        silentStartInMenuBar: Bool = false,
+        confirmQuitWhenProxyActive: Bool = true,
+        lowQuotaNotificationEnabled: Bool = true,
+        lowQuotaThresholdPercent: Int = 10,
+        didMigrateDefaultAutoRefresh: Bool = true
     ) {
         self.desktopLaunchPath = desktopLaunchPath
         self.cliLaunchPath = cliLaunchPath
@@ -516,6 +528,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.backgroundOpacity = backgroundOpacity
         self.cardOpacity = cardOpacity
         self.skippedUpdateVersion = skippedUpdateVersion
+        self.launchAtLogin = launchAtLogin
+        self.silentStartInMenuBar = silentStartInMenuBar
+        self.confirmQuitWhenProxyActive = confirmQuitWhenProxyActive
+        self.lowQuotaNotificationEnabled = lowQuotaNotificationEnabled
+        self.lowQuotaThresholdPercent = lowQuotaThresholdPercent
+        self.didMigrateDefaultAutoRefresh = didMigrateDefaultAutoRefresh
     }
 
     // Resilient decoding so existing v1 state.json migrates seamlessly
@@ -532,11 +550,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
         mihomoSources = try c.decodeIfPresent([MihomoProxySource].self, forKey: .mihomoSources) ?? []
         customMihomoBinaryPath = try c.decodeIfPresent(String.self, forKey: .customMihomoBinaryPath) ?? ""
         proxyPresets = try c.decodeIfPresent([ProxyPreset].self, forKey: .proxyPresets) ?? []
-        autoRefreshMinutes = try c.decodeIfPresent(Int.self, forKey: .autoRefreshMinutes) ?? 0
+        autoRefreshMinutes = try c.decodeIfPresent(Int.self, forKey: .autoRefreshMinutes) ?? 15
         backgroundImagePath = try c.decodeIfPresent(String.self, forKey: .backgroundImagePath) ?? ""
         backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.72
         cardOpacity = try c.decodeIfPresent(Double.self, forKey: .cardOpacity) ?? 0.62
         skippedUpdateVersion = try c.decodeIfPresent(String.self, forKey: .skippedUpdateVersion) ?? ""
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+        silentStartInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .silentStartInMenuBar) ?? false
+        confirmQuitWhenProxyActive = try c.decodeIfPresent(Bool.self, forKey: .confirmQuitWhenProxyActive) ?? true
+        lowQuotaNotificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .lowQuotaNotificationEnabled) ?? true
+        lowQuotaThresholdPercent = try c.decodeIfPresent(Int.self, forKey: .lowQuotaThresholdPercent) ?? 10
+        didMigrateDefaultAutoRefresh = try c.decodeIfPresent(Bool.self, forKey: .didMigrateDefaultAutoRefresh) ?? false
+        if !didMigrateDefaultAutoRefresh && autoRefreshMinutes == 0 {
+            autoRefreshMinutes = 15
+            didMigrateDefaultAutoRefresh = true
+        }
     }
 }
 

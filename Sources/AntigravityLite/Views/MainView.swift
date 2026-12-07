@@ -544,6 +544,10 @@ struct MainView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        if let suggestion = viewModel.failoverSuggestion {
+                            proxyFailoverBanner(suggestion)
+                        }
+
                         if let active = viewModel.currentAccount {
                             activeSpotlightCard(active)
                         }
@@ -587,7 +591,45 @@ struct MainView: View {
         }
     }
 
-    // MARK: - Hero Active Account Spotlight Banner (Unique to Antigravity Lite!)
+    // MARK: - Proxy Node Failover Recovery Banner
+
+    private func proxyFailoverBanner(_ suggestion: ProxyFailoverSuggestion) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StudioTheme.amber)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("检测到节点异常：\(suggestion.failedNodeName)")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(StudioTheme.inkPrimary)
+                let delayStr = suggestion.suggestedDelayMs.map { "（\($0)ms）" } ?? ""
+                Text("已从同组自动测出最快可用节点：\(suggestion.suggestedNodeName)\(delayStr) · \(suggestion.reason)")
+                    .font(.caption)
+                    .foregroundStyle(StudioTheme.inkSecondary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 8)
+
+            StudioPrimaryButton(title: "一键切换并重启", systemImage: "bolt.horizontal.fill", compact: true) {
+                Task { await viewModel.applyFailoverSuggestion(suggestion, retrySwitch: true) }
+            }
+
+            StudioIconButton(systemName: "xmark", tooltip: "忽略此提示", size: 26) {
+                viewModel.dismissFailoverSuggestion()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(StudioTheme.amber.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(StudioTheme.amber.opacity(0.45), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Hero Active Account Spotlight Banner
 
     private func activeSpotlightCard(_ account: AntigravityAccount) -> some View {
         let proxyBadge = ProxyResolver.displayBadge(for: account, settings: viewModel.settings)
@@ -645,26 +687,67 @@ struct MainView: View {
                         if let stats = viewModel.activeRouteStats(for: account) {
                             let desktopStatus = viewModel.runningDesktopProxyStatus
                             let isBoundLive = desktopStatus?.activePort == stats.port
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
-                                    .frame(width: 5, height: 5)
-                                Text("127.0.0.1:\(String(stats.port))")
-                                if stats.totalConnections > 0 {
-                                    Text("· \(stats.totalConnections) 连接")
+                            Button {
+                                viewModel.copyProxyEnvCommand(for: account)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                                        .frame(width: 5, height: 5)
+                                    Text("127.0.0.1:\(String(stats.port))")
+                                    if stats.totalConnections > 0 {
+                                        Text("· \(stats.totalConnections) 连接")
+                                    }
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 8.5))
+                                        .opacity(0.75)
                                 }
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background((isBoundLive ? StudioTheme.mint : StudioTheme.amber).opacity(0.14), in: Capsule())
+                                .foregroundStyle(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
                             }
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background((isBoundLive ? StudioTheme.mint : StudioTheme.amber).opacity(0.14), in: Capsule())
-                            .foregroundStyle(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                            .buttonStyle(.plain)
                             .help(
-                                isBoundLive
+                                (isBoundLive
                                     ? "Antigravity 与 language_server 已接管此本地路由入口（HTTP CONNECT: \(stats.httpConnectCount) / SOCKS5: \(stats.socks5Count)）"
-                                    : "本地路由入口就绪（点击「启动 Antigravity」即可注入代理）"
+                                    : "本地路由入口就绪（点击「启动 Antigravity」即可注入代理）")
+                                + "\n点击复制终端 export 代理命令"
                             )
                         }
+
+                        // Real Exit IP & Region Verification Pill
+                        let isCheckingExit = viewModel.checkingExitAccountIds.contains(account.id)
+                        let exitInfo = viewModel.exitInfoByAccountId[account.id]
+                        Button {
+                            Task { await viewModel.checkExitIP(for: account) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isCheckingExit {
+                                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                                    Text("验真中...")
+                                } else if let exitInfo {
+                                    Text(exitInfo.compactBadge)
+                                } else {
+                                    Image(systemName: "globe.asia.australia")
+                                        .font(.system(size: 9.5))
+                                    Text("出口验真")
+                                }
+                            }
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                (exitInfo?.isRestrictedRegion == true ? StudioTheme.coral : StudioTheme.sky).opacity(0.16),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(exitInfo?.isRestrictedRegion == true ? StudioTheme.coral : StudioTheme.sky)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isCheckingExit)
+                        .help(exitInfo?.detailTooltip ?? "检测当前隧道真实出口 IP、国家/地区与延迟")
+
                         Text("积分 \(account.quota?.creditsRemaining ?? 0)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(StudioTheme.inkMuted)
@@ -734,29 +817,58 @@ struct MainView: View {
                 .buttonStyle(.plain)
                 .disabled(viewModel.isSwitching)
 
-                Button {
-                    Task {
-                        await viewModel.performSwitch(
-                            account: account,
-                            client: .cli,
-                            launchAfterSwitch: true
-                        )
+                HStack(spacing: 6) {
+                    if let best = viewModel.recommendedBestAccount {
+                        Button {
+                            Task { await viewModel.switchToBestRecommendedAccount() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("切满血号")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5.5)
+                            .background(
+                                (viewModel.isCurrentAccountLowQuota ? StudioTheme.mint : StudioTheme.solar).opacity(0.18),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke((viewModel.isCurrentAccountLowQuota ? StudioTheme.mint : StudioTheme.solar).opacity(0.42))
+                            )
+                            .foregroundStyle(viewModel.isCurrentAccountLowQuota ? StudioTheme.mint : StudioTheme.amber)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.isSwitching)
+                        .help("推荐切换至：\(best.shortSummary)\n\(best.reason)")
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "terminal")
-                            .font(.system(size: 10.5))
-                        Text("打开 agy CLI")
-                            .font(.system(size: 11.5, weight: .medium))
+
+                    Button {
+                        Task {
+                            await viewModel.performSwitch(
+                                account: account,
+                                client: .cli,
+                                launchAfterSwitch: true
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 10.5))
+                            Text("打开 agy CLI")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(StudioTheme.cardElevated(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong))
+                        .foregroundStyle(StudioTheme.inkPrimary)
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5.5)
-                    .background(StudioTheme.cardElevated(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong))
-                    .foregroundStyle(StudioTheme.inkPrimary)
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isSwitching)
                 }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isSwitching)
             }
         }
         .padding(.horizontal, 18)
@@ -859,6 +971,43 @@ struct MainView: View {
             }
 
             Spacer()
+
+            // Quick Auto-Refresh Cadence Menu
+            Menu {
+                ForEach([0, 5, 10, 15, 30, 60], id: \.self) { mins in
+                    Button {
+                        viewModel.setAutoRefreshMinutes(mins)
+                    } label: {
+                        HStack {
+                            Text(mins == 0 ? "关闭自动刷新" : (mins == 15 ? "每 15 分钟（推荐）" : "每 \(mins) 分钟"))
+                            if viewModel.settings.autoRefreshMinutes == mins {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11))
+                    Text(viewModel.settings.autoRefreshMinutes > 0 ? "自动 \(viewModel.settings.autoRefreshMinutes)m" : "自动刷新: 关")
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5.5)
+                .background(
+                    (viewModel.settings.autoRefreshMinutes > 0 ? StudioTheme.mint.opacity(0.14) : StudioTheme.cardSurface(opacity: cardAlpha)),
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(viewModel.settings.autoRefreshMinutes > 0 ? StudioTheme.mint.opacity(0.36) : StudioTheme.hairline)
+                )
+                .foregroundStyle(viewModel.settings.autoRefreshMinutes > 0 ? StudioTheme.mint : StudioTheme.inkSecondary)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("后台静默自动刷新全部账号配额频率（推荐每 15 分钟）")
 
             // Filter & Sort pills
             Menu {

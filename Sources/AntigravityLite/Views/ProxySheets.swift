@@ -42,7 +42,7 @@ struct BatchProxySheet: View {
             Group {
                 switch mode {
                 case .followGlobal:
-                    Text("所有选中账号将跟随「Mihomo 代理」中设置的全局默认出口。")
+                    Text("所有选中账号将跟随「代理」中设置的全局默认出口。")
                         .font(.caption)
                         .foregroundStyle(StudioTheme.inkSecondary)
                         .padding(12)
@@ -66,7 +66,7 @@ struct BatchProxySheet: View {
                                 .font(.caption)
                                 .foregroundStyle(StudioTheme.inkSecondary)
                             Spacer()
-                            StudioPrimaryButton(title: "前往 Mihomo 代理", compact: true) {
+                            StudioPrimaryButton(title: "前往代理中心", compact: true) {
                                 dismiss()
                                 viewModel.activeSection = .proxy
                             }
@@ -265,7 +265,7 @@ struct AccountEditSheet: View {
 
                 if proxyMode == .mihomoNode {
                     if viewModel.settings.mihomoSources.isEmpty {
-                        Text("暂无 Mihomo 订阅源，请先在顶部「Mihomo 代理」中添加或导入订阅。")
+                        Text("暂无代理订阅源，请先在顶部「代理」中添加或导入订阅。")
                             .font(.caption)
                             .foregroundStyle(StudioTheme.amber)
                     } else {

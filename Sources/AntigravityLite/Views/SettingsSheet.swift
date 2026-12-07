@@ -14,6 +14,10 @@ struct SettingsSheet: View {
     @State private var defaultTerminal: TerminalApp = .terminal
     @State private var globalProxyURL: String = ""
     @State private var autoRefreshMinutes: Int = 0
+    @State private var silentStartInMenuBar: Bool = false
+    @State private var confirmQuitWhenProxyActive: Bool = true
+    @State private var lowQuotaNotificationEnabled: Bool = true
+    @State private var lowQuotaThresholdPercent: Int = 10
     @State private var backgroundImagePath: String = ""
     @State private var backgroundOpacity: Double = 0.42
     @State private var cardOpacity: Double = 0.86
@@ -165,25 +169,119 @@ struct SettingsSheet: View {
                         }
                     }
 
-                    // Section 3: Network & Refresh
+                    // Section 3: Background Persistence, Quit Guard & Quota Alerts
+                    settingsCard(title: "常驻后台、防误退与配额通知") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("开机自动启动")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(StudioTheme.inkPrimary)
+                                    Text(viewModel.loginItemState.statusDescription)
+                                        .font(.caption2)
+                                        .foregroundStyle(StudioTheme.inkMuted)
+                                }
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { viewModel.settings.launchAtLogin },
+                                    set: { viewModel.setLaunchAtLogin($0) }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                            }
+
+                            Divider().overlay(StudioTheme.hairline)
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("启动时静默收起到菜单栏")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(StudioTheme.inkPrimary)
+                                    Text("开机自启后后台自动拉起本地代理，不弹主窗口打扰")
+                                        .font(.caption2)
+                                        .foregroundStyle(StudioTheme.inkMuted)
+                                }
+                                Spacer()
+                                Toggle("", isOn: $silentStartInMenuBar)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                            }
+
+                            Divider().overlay(StudioTheme.hairline)
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("代理活跃时退出前提醒（防误退断网）")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(StudioTheme.inkPrimary)
+                                    Text("Antigravity 正在使用本地代理时，按 ⌘Q 将提示隐藏到菜单栏")
+                                        .font(.caption2)
+                                        .foregroundStyle(StudioTheme.inkMuted)
+                                }
+                                Spacer()
+                                Toggle("", isOn: $confirmQuitWhenProxyActive)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                            }
+
+                            Divider().overlay(StudioTheme.hairline)
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("低配额预警与重置满血通知")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(StudioTheme.inkPrimary)
+                                    Text("配额低于阈值或重新恢复 100% 时推送 macOS 系统通知")
+                                        .font(.caption2)
+                                        .foregroundStyle(StudioTheme.inkMuted)
+                                }
+                                Spacer()
+                                if lowQuotaNotificationEnabled {
+                                    Picker("", selection: $lowQuotaThresholdPercent) {
+                                        Text("≤ 5%").tag(5)
+                                        Text("≤ 10%").tag(10)
+                                        Text("≤ 20%").tag(20)
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 82)
+                                }
+                                Toggle("", isOn: $lowQuotaNotificationEnabled)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+
+                    // Section 4: Network & Refresh
                     settingsCard(title: "网络与自动刷新") {
                         VStack(alignment: .leading, spacing: 10) {
                             labeledRow("备用全局代理 URL") {
                                 StudioTextInput(placeholder: "未选 Mihomo 全局节点时生效，如 http://127.0.0.1:7890", text: $globalProxyURL, monospaced: true)
                             }
                             HStack {
-                                Text("定时自动刷新配额")
-                                    .font(.caption)
-                                    .foregroundStyle(StudioTheme.inkSecondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("后台静默自动刷新额度")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(StudioTheme.inkPrimary)
+                                    Text("推荐每 15 分钟自动刷新，兼顾及时预警与避免频繁请求风控")
+                                        .font(.caption2)
+                                        .foregroundStyle(StudioTheme.inkMuted)
+                                }
                                 Spacer()
                                 Picker("", selection: $autoRefreshMinutes) {
                                     Text("关闭").tag(0)
+                                    Text("每 5 分钟").tag(5)
                                     Text("每 10 分钟").tag(10)
+                                    Text("每 15 分钟（推荐）").tag(15)
                                     Text("每 30 分钟").tag(30)
                                     Text("每 60 分钟").tag(60)
                                 }
                                 .labelsHidden()
-                                .frame(width: 140)
+                                .frame(width: 155)
                             }
                         }
                     }
@@ -207,7 +305,7 @@ struct SettingsSheet: View {
                             Divider().overlay(StudioTheme.hairline)
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("导入 Mihomo 代理订阅")
+                                    Text("导入代理订阅源")
                                         .font(.subheadline.weight(.medium))
                                     Text("从 ~/.antigravity_cockpit 导入订阅源与节点列表")
                                         .font(.caption)
@@ -308,12 +406,17 @@ struct SettingsSheet: View {
             defaultTerminal = viewModel.settings.defaultTerminal
             globalProxyURL = viewModel.settings.globalProxyURL
             autoRefreshMinutes = viewModel.settings.autoRefreshMinutes
+            silentStartInMenuBar = viewModel.settings.silentStartInMenuBar
+            confirmQuitWhenProxyActive = viewModel.settings.confirmQuitWhenProxyActive
+            lowQuotaNotificationEnabled = viewModel.settings.lowQuotaNotificationEnabled
+            lowQuotaThresholdPercent = viewModel.settings.lowQuotaThresholdPercent
             backgroundImagePath = viewModel.settings.backgroundImagePath
             backgroundOpacity = viewModel.settings.backgroundOpacity
             cardOpacity = viewModel.settings.cardOpacity
             initialBgPath = viewModel.settings.backgroundImagePath
             initialBgOpacity = viewModel.settings.backgroundOpacity
             initialCardOpacity = viewModel.settings.cardOpacity
+            viewModel.refreshLoginItemState()
         }
     }
 
@@ -373,6 +476,10 @@ struct SettingsSheet: View {
         updated.defaultTerminal = defaultTerminal
         updated.globalProxyURL = trimmedProxy.isEmpty ? "" : (ProxyResolver.normalizeProxyURL(trimmedProxy) ?? trimmedProxy)
         updated.autoRefreshMinutes = autoRefreshMinutes
+        updated.silentStartInMenuBar = silentStartInMenuBar
+        updated.confirmQuitWhenProxyActive = confirmQuitWhenProxyActive
+        updated.lowQuotaNotificationEnabled = lowQuotaNotificationEnabled
+        updated.lowQuotaThresholdPercent = lowQuotaThresholdPercent
         updated.backgroundImagePath = backgroundImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.backgroundOpacity = backgroundOpacity
         updated.cardOpacity = cardOpacity

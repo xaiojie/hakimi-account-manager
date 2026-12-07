@@ -665,4 +665,130 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertEqual(release.zipFileName, "HakimiAccountManager-v1.1.0-macos-arm64.zip")
         XCTAssertEqual(release.sha256URL, "https://example.com/SHA256SUMS.txt")
     }
+
+    func testQuotaAdvisorRecommendsHealthiestFullAccount() {
+        let token = TokenInfo(accessToken: "a", refreshToken: "r")
+        func makeQuota(claude: Int, gemini: Int, forbidden: Bool = false) -> QuotaSnapshot {
+            QuotaSnapshot(
+                groups: [
+                    QuotaGroup(name: "Claude", buckets: [QuotaBucket(id: "c5", displayName: "Claude", window: "5h", percentage: claude, remainingFraction: Double(claude) / 100.0)]),
+                    QuotaGroup(name: "Gemini", buckets: [QuotaBucket(id: "g5", displayName: "Gemini", window: "5h", percentage: gemini, remainingFraction: Double(gemini) / 100.0)])
+                ],
+                isForbidden: forbidden
+            )
+        }
+
+        let current = AntigravityAccount(id: "acc-1", email: "cur@example.com", token: token, quota: makeQuota(claude: 8, gemini: 50))
+        let banned = AntigravityAccount(id: "acc-2", email: "ban@example.com", token: token, quota: makeQuota(claude: 100, gemini: 100, forbidden: true))
+        let disabled = AntigravityAccount(id: "acc-3", email: "dis@example.com", token: token, quota: makeQuota(claude: 100, gemini: 100), disabled: true)
+        let partial = AntigravityAccount(id: "acc-4", email: "part@example.com", token: token, quota: makeQuota(claude: 65, gemini: 80))
+        let full = AntigravityAccount(id: "acc-5", email: "full@example.com", notes: "满血主力", token: token, quota: makeQuota(claude: 100, gemini: 100), subscriptionTier: "PRO")
+
+        let best = QuotaAdvisor.recommendBestAccount(
+            accounts: [current, banned, disabled, partial, full],
+            excludingAccountId: current.id
+        )
+        XCTAssertEqual(best?.account.id, "acc-5")
+        XCTAssertEqual(best?.minPercentage, 100)
+        XCTAssertTrue(best?.shortSummary.contains("满血主力") == true)
+    }
+
+    func testQuotaAdvisorDetectsLowQuotaAndResetAlerts() {
+        let token = TokenInfo(accessToken: "a", refreshToken: "r")
+        let account = AntigravityAccount(id: "acc-1", email: "u@example.com", notes: "主力", token: token)
+
+        let prev = QuotaSnapshot(groups: [
+            QuotaGroup(name: "Claude", buckets: [
+                QuotaBucket(id: "c5", displayName: "Claude", window: "5h", percentage: 25, remainingFraction: 0.25)
+            ]),
+            QuotaGroup(name: "Gemini", buckets: [
+                QuotaBucket(id: "g5", displayName: "Gemini", window: "5h", percentage: 15, remainingFraction: 0.15)
+            ])
+        ])
+        let next = QuotaSnapshot(groups: [
+            QuotaGroup(name: "Claude", buckets: [
+                QuotaBucket(id: "c5", displayName: "Claude", window: "5h", percentage: 8, remainingFraction: 0.08)
+            ]),
+            QuotaGroup(name: "Gemini", buckets: [
+                QuotaBucket(id: "g5", displayName: "Gemini", window: "5h", percentage: 100, remainingFraction: 1.0)
+            ])
+        ])
+
+        let events = QuotaAdvisor.detectAlerts(
+            account: account,
+            previous: prev,
+            current: next,
+            thresholdPercent: 10,
+            isCurrentAccount: true
+        )
+        XCTAssertEqual(events.count, 2)
+        XCTAssertTrue(events.contains(where: { $0.kind == .lowQuota && $0.bucketLabel.contains("Claude") }))
+        XCTAssertTrue(events.contains(where: { $0.kind == .quotaReset && $0.bucketLabel.contains("Gemini") }))
+
+        // Staying low on subsequent refresh should not spam low-quota again
+        let secondEvents = QuotaAdvisor.detectAlerts(
+            account: account,
+            previous: next,
+            current: next,
+            thresholdPercent: 10,
+            isCurrentAccount: true
+        )
+        XCTAssertTrue(secondEvents.isEmpty)
+    }
+
+    func testProxyExitCheckParsesProvidersAndFlagsRestrictedRegions() {
+        let usJSON = """
+        {
+          "success": true,
+          "ip": "45.76.12.34",
+          "country": "United States",
+          "country_code": "US",
+          "city": "Los Angeles",
+          "connection": { "isp": "Choopa LLC" }
+        }
+        """
+        let usInfo = ProxyExitCheckService.parseExitJSON(Data(usJSON.utf8), latencyMs: 162)
+        XCTAssertNotNil(usInfo)
+        XCTAssertEqual(usInfo?.ip, "45.76.12.34")
+        XCTAssertEqual(usInfo?.countryCode, "US")
+        XCTAssertEqual(usInfo?.flagEmoji, "🇺🇸")
+        XCTAssertEqual(usInfo?.isp, "Choopa LLC")
+        XCTAssertEqual(usInfo?.isRestrictedRegion, false)
+
+        let hkJSON = """
+        {
+          "ip": "103.10.20.30",
+          "country": "Hong Kong",
+          "country_code": "HK",
+          "organization": "Example HK ISP"
+        }
+        """
+        let hkInfo = ProxyExitCheckService.parseExitJSON(Data(hkJSON.utf8), latencyMs: 42)
+        XCTAssertEqual(hkInfo?.flagEmoji, "🇭🇰")
+        XCTAssertEqual(hkInfo?.isRestrictedRegion, true)
+    }
+
+    func testProxyFailoverAdvisorPrioritizesSameGroupAndRegion() {
+        let source = MihomoProxySource(
+            name: "测试订阅",
+            kind: .subscription,
+            rawConfigText: "",
+            nodes: [
+                MihomoNode(name: "美国分组", protocolType: "select", isGroup: true, members: ["美国01", "美国02", "美国03"]),
+                MihomoNode(name: "美国01", protocolType: "vless", delayMs: -1),
+                MihomoNode(name: "美国02", protocolType: "vless", delayMs: 210),
+                MihomoNode(name: "美国03", protocolType: "vless", delayMs: 125),
+                MihomoNode(name: "日本01", protocolType: "vless", delayMs: 65)
+            ]
+        )
+
+        let candidates = ProxyFailoverAdvisor.candidateReplacementNodes(in: source, replacing: "美国01", limit: 4)
+        XCTAssertFalse(candidates.contains(where: { $0.name == "美国01" }))
+        // Same group siblings appear first
+        XCTAssertEqual(Set(candidates.prefix(2).map { $0.name }), Set(["美国02", "美国03"]))
+
+        // Fastest healthy among same-group candidates
+        let fastestSibling = ProxyFailoverAdvisor.pickFastestHealthyNode(from: Array(candidates.prefix(2)))
+        XCTAssertEqual(fastestSibling?.name, "美国03")
+    }
 }

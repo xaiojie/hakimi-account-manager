@@ -53,9 +53,19 @@ public final class AppViewModel {
     public var availableUpdate: AppReleaseInfo?
     public var isCheckingUpdate: Bool = false
     public var isInstallingUpdate: Bool = false
+    public var isQuittingForUpdate: Bool = false
     public var updateProgress: Double = 0
     public var updateStatusText: String = ""
     public var updateError: String?
+
+    // Login Item, Exit IP & Failover State
+    public var loginItemState: LoginItemState = LoginItemService.currentState()
+    public var exitInfoByAccountId: [String: ProxyExitInfo] = [:]
+    public var checkingExitAccountIds: Set<String> = []
+    public var globalExitInfo: ProxyExitInfo?
+    public var isCheckingGlobalExit: Bool = false
+    public var failoverSuggestion: ProxyFailoverSuggestion?
+    public var isFindingFailover: Bool = false
 
     // Mihomo Kernel & Subscription State
     public var mihomoStatus: MihomoEngineStatus = MihomoEngineStatus(isInstalled: false)
@@ -107,9 +117,35 @@ public final class AppViewModel {
     public init(store: AccountStore = AccountStore()) {
         self.store = store
         loadInitialState()
+        AppLifecycleBridge.shared.viewModel = self
     }
 
     // MARK: - Computed Properties
+
+    public var recommendedBestAccount: RecommendedAccountCandidate? {
+        QuotaAdvisor.recommendBestAccount(
+            accounts: accounts,
+            excludingAccountId: currentAccount?.id
+        )
+    }
+
+    public var isCurrentAccountLowQuota: Bool {
+        guard let current = currentAccount, let lowest = current.quota?.lowestPercentage else { return false }
+        return lowest <= max(10, settings.lowQuotaThresholdPercent)
+    }
+
+    public var shouldPromptQuitConfirmation: Bool {
+        guard !isQuittingForUpdate, settings.confirmQuitWhenProxyActive else { return false }
+        if let current = currentAccount, let stats = activeRouteStats(for: current), stats.isListening {
+            if let liveStatus = runningDesktopProxyStatus, liveStatus.isRunning {
+                return true
+            }
+            if stats.activeConnections > 0 {
+                return true
+            }
+        }
+        return false
+    }
 
     public var hasCockpitImportAvailable: Bool {
         CockpitImporter.hasImportableAccounts()
@@ -223,6 +259,10 @@ public final class AppViewModel {
         if settingsChanged {
             persist()
         }
+        if settings.lowQuotaNotificationEnabled {
+            SystemNotificationService.requestAuthorizationIfNeeded()
+        }
+        refreshLoginItemState()
         scheduleAutoRefreshIfNeeded()
         prewarmActiveTunnelIfNeeded()
         startTelemetryMonitor()
@@ -574,6 +614,7 @@ public final class AppViewModel {
                 MihomoRuntimeService.shared.stopSource(source.id)
                 persist()
                 hotRebindActiveRoutesIfNeeded()
+                checkMissingNodesAfterSubscriptionRefresh(refreshed)
             }
             showToast("已更新订阅「\(refreshed.name)」（\(refreshed.leafNodes.count) 个节点）")
         } catch {
@@ -925,9 +966,10 @@ public final class AppViewModel {
         do {
             proxy = try await resolveLiveProxy(for: account)
         } catch {
-            let msg = "启动 Mihomo 代理隧道失败：\(error.localizedDescription)"
+            let msg = "启动代理隧道失败：\(error.localizedDescription)"
             switchError = msg
             showToast(msg, isError: true)
+            Task { await self.proposeFailover(for: account, reason: error.localizedDescription) }
             return
         }
 
@@ -1019,7 +1061,7 @@ public final class AppViewModel {
 
     // MARK: - Quota Refresh
 
-    public func refreshQuota(for account: AntigravityAccount) async {
+    public func refreshQuota(for account: AntigravityAccount, silent: Bool = false) async {
         guard !refreshingAccountIds.contains(account.id) else { return }
         refreshingAccountIds.insert(account.id)
         defer { refreshingAccountIds.remove(account.id) }
@@ -1028,7 +1070,10 @@ public final class AppViewModel {
         do {
             let proxy = try await resolveLiveProxy(for: account)
             let result = try await AgyQuotaService.fetchQuota(for: account, cliPath: cliPath, proxy: proxy)
+            var previousQuota: QuotaSnapshot?
+            var updatedAccount: AntigravityAccount?
             if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
+                previousQuota = accounts[idx].quota
                 accounts[idx].quota = result.quota
                 accounts[idx].quotaError = nil
                 accounts[idx].disabled = false
@@ -1036,8 +1081,21 @@ public final class AppViewModel {
                 if let renewed = result.renewedToken {
                     accounts[idx].token = renewed
                 }
+                updatedAccount = accounts[idx]
             }
             persist()
+            if settings.lowQuotaNotificationEnabled, let updatedAccount {
+                let events = QuotaAdvisor.detectAlerts(
+                    account: updatedAccount,
+                    previous: previousQuota,
+                    current: result.quota,
+                    thresholdPercent: settings.lowQuotaThresholdPercent,
+                    isCurrentAccount: isCurrent(updatedAccount)
+                )
+                for event in events {
+                    SystemNotificationService.deliver(event)
+                }
+            }
             if avatarImages[account.id] == nil,
                let latest = accounts.first(where: { $0.id == account.id }) {
                 Task { await self.fetchAvatarIfNeeded(for: latest) }
@@ -1051,11 +1109,13 @@ public final class AppViewModel {
                 }
             }
             persist()
-            showToast("\(account.email) 配额刷新失败：\(error.localizedDescription)", isError: true)
+            if !silent {
+                showToast("\(account.email) 配额刷新失败：\(error.localizedDescription)", isError: true)
+            }
         }
     }
 
-    public func refreshAllQuotas(onlySelected: Bool = false) async {
+    public func refreshAllQuotas(onlySelected: Bool = false, silent: Bool = false) async {
         guard !isRefreshingAll else { return }
         let targets = onlySelected
             ? accounts.filter { selectedAccountIds.contains($0.id) }
@@ -1071,19 +1131,21 @@ public final class AppViewModel {
             for _ in 0..<min(maxConcurrency, targets.count) {
                 if let next = iterator.next() {
                     group.addTask { [weak self] in
-                        await self?.refreshQuota(for: next)
+                        await self?.refreshQuota(for: next, silent: silent)
                     }
                 }
             }
             while await group.next() != nil {
                 if let next = iterator.next() {
                     group.addTask { [weak self] in
-                        await self?.refreshQuota(for: next)
+                        await self?.refreshQuota(for: next, silent: silent)
                     }
                 }
             }
         }
-        showToast("已完成 \(targets.count) 个账号的配额刷新")
+        if !silent {
+            showToast("已完成 \(targets.count) 个账号的配额刷新")
+        }
     }
 
     // MARK: - Account CRUD & Settings
@@ -1107,10 +1169,293 @@ public final class AppViewModel {
     }
 
     public func updateSettings(_ newSettings: AppSettings) {
+        let wasNotifyEnabled = settings.lowQuotaNotificationEnabled
         settings = newSettings
         persist()
         refreshMihomoStatus()
         scheduleAutoRefreshIfNeeded()
+        if !wasNotifyEnabled && settings.lowQuotaNotificationEnabled {
+            SystemNotificationService.requestAuthorizationIfNeeded()
+        }
+    }
+
+    // MARK: - Login Item, Smart Switch, Proxy Env Copy, Exit IP & Failover
+
+    public func refreshLoginItemState() {
+        loginItemState = LoginItemService.currentState()
+        if loginItemState == .enabled && !settings.launchAtLogin {
+            settings.launchAtLogin = true
+        }
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            let state = try LoginItemService.setEnabled(enabled)
+            loginItemState = state
+            settings.launchAtLogin = (state == .enabled || state == .requiresApproval)
+            persist()
+            if state == .requiresApproval {
+                showToast("已注册登录项，请在「系统设置 → 通用 → 登录项」中允许")
+            } else {
+                showToast(enabled ? "已开启开机自启动" : "已关闭开机自启动")
+            }
+        } catch {
+            loginItemState = LoginItemService.currentState()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func copyProxyEnvCommand(for account: AntigravityAccount?) {
+        let target = account ?? currentAccount
+        guard let target, let stats = activeRouteStats(for: target), stats.isListening else {
+            showToast("当前账号尚未建立本地代理端口，请先绑定节点并启动或刷新一次", isError: true)
+            return
+        }
+        let port = String(stats.port)
+        let cmd = "export http_proxy=http://127.0.0.1:\(port) https_proxy=http://127.0.0.1:\(port) all_proxy=socks5h://127.0.0.1:\(port)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        showToast("已复制终端代理命令（127.0.0.1:\(port)）")
+    }
+
+    public func switchToBestRecommendedAccount(client: LaunchClient? = nil) async {
+        guard let candidate = recommendedBestAccount else {
+            showToast("暂无更优的可用满血账号", isError: true)
+            return
+        }
+        let targetClient = client ?? settings.defaultClient
+        await performSwitch(account: candidate.account, client: targetClient, launchAfterSwitch: true)
+    }
+
+    public func checkExitIP(for account: AntigravityAccount) async {
+        guard !checkingExitAccountIds.contains(account.id) else { return }
+        checkingExitAccountIds.insert(account.id)
+        defer { checkingExitAccountIds.remove(account.id) }
+
+        do {
+            let proxy = try await resolveLiveProxy(for: account)
+            let info = try await ProxyExitCheckService.checkExitIP(proxy: proxy)
+            exitInfoByAccountId[account.id] = info
+            if info.isRestrictedRegion {
+                showToast("⚠️ 出口地区 \(info.flagEmoji) \(info.localizedCountryName)（\(info.ip)）可能受区域限制，建议切换节点", isError: true)
+            } else {
+                showToast("出口验真通过：\(info.compactBadge)")
+            }
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func checkGlobalExitIP() async {
+        guard !isCheckingGlobalExit else { return }
+        isCheckingGlobalExit = true
+        defer { isCheckingGlobalExit = false }
+
+        do {
+            let proxy = try await resolveLiveProxy(for: currentAccount)
+            let info = try await ProxyExitCheckService.checkExitIP(proxy: proxy)
+            globalExitInfo = info
+            if let current = currentAccount {
+                exitInfoByAccountId[current.id] = info
+            }
+            if info.isRestrictedRegion {
+                showToast("⚠️ 出口地区 \(info.flagEmoji) \(info.localizedCountryName)（\(info.ip)）可能受区域限制", isError: true)
+            } else {
+                showToast("当前出口：\(info.compactBadge)")
+            }
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    public func autoSelectFastestNodeInSameGroup(for account: AntigravityAccount) async {
+        guard let binary = mihomoStatus.binaryPath, mihomoStatus.isInstalled else {
+            showToast("请先在「代理」中安装 Mihomo 内核", isError: true)
+            return
+        }
+        guard let resolvedBinding = resolvedMihomoBinding(for: account),
+              let source = settings.mihomoSources.first(where: { $0.id == resolvedBinding.sourceId }) else {
+            showToast("当前账号未绑定 Mihomo 订阅节点，无法自动优选", isError: true)
+            return
+        }
+        guard !isFindingFailover else { return }
+        isFindingFailover = true
+        defer { isFindingFailover = false }
+
+        let candidates = ProxyFailoverAdvisor.candidateReplacementNodes(
+            in: source,
+            replacing: resolvedBinding.nodeName,
+            limit: 8
+        )
+        guard !candidates.isEmpty else {
+            showToast("订阅「\(source.name)」中没有其他可用节点", isError: true)
+            return
+        }
+
+        let measured = await probeCandidates(candidates, in: source, binaryPath: binary)
+        guard let fastest = ProxyFailoverAdvisor.pickFastestHealthyNode(from: measured) else {
+            showToast("同组候选节点全部测速超时，请刷新订阅后重试", isError: true)
+            return
+        }
+
+        applyNodeSelection(
+            nodeName: fastest.name,
+            sourceId: source.id,
+            toAccountId: account.id,
+            wasGlobal: resolvedBinding.isGlobal
+        )
+        let delayText = (fastest.delayMs ?? 0) > 0 ? "（\(fastest.delayMs!)ms）" : ""
+        showToast("已自动切换至同组最快节点：\(fastest.name)\(delayText)")
+    }
+
+    public func applyFailoverSuggestion(_ suggestion: ProxyFailoverSuggestion, retrySwitch: Bool = true) async {
+        let isGlobal = accounts.first(where: { $0.id == suggestion.accountId })?.proxyConfig.mode == .followGlobal
+        applyNodeSelection(
+            nodeName: suggestion.suggestedNodeName,
+            sourceId: suggestion.sourceId,
+            toAccountId: suggestion.accountId,
+            wasGlobal: isGlobal
+        )
+        failoverSuggestion = nil
+        let delayHint = suggestion.suggestedDelayMs.map { "（\($0)ms）" } ?? ""
+        showToast("已将 \(suggestion.accountEmail) 切换至可用节点 \(suggestion.suggestedNodeName)\(delayHint)")
+
+        if retrySwitch, let latestAccount = accounts.first(where: { $0.id == suggestion.accountId }) {
+            await performSwitch(account: latestAccount, client: settings.defaultClient, launchAfterSwitch: true)
+        }
+    }
+
+    public func dismissFailoverSuggestion() {
+        failoverSuggestion = nil
+    }
+
+    private func resolvedMihomoBinding(for account: AntigravityAccount) -> (sourceId: UUID, nodeName: String, isGlobal: Bool)? {
+        switch account.proxyConfig.mode {
+        case .mihomoNode:
+            if let sid = account.proxyConfig.mihomoSourceId,
+               let node = account.proxyConfig.mihomoNodeName, !node.isEmpty {
+                return (sid, node, false)
+            }
+            return nil
+        case .followGlobal:
+            if let sid = settings.globalMihomoSourceId,
+               let node = settings.globalMihomoNodeName, !node.isEmpty {
+                return (sid, node, true)
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private func applyNodeSelection(nodeName: String, sourceId: UUID, toAccountId: String, wasGlobal: Bool) {
+        if wasGlobal {
+            settings.globalMihomoSourceId = sourceId
+            settings.globalMihomoNodeName = nodeName
+        } else if let idx = accounts.firstIndex(where: { $0.id == toAccountId }) {
+            accounts[idx].proxyConfig = AccountProxyConfig(
+                mode: .mihomoNode,
+                mihomoSourceId: sourceId,
+                mihomoNodeName: nodeName
+            )
+        }
+        exitInfoByAccountId.removeValue(forKey: toAccountId)
+        persist()
+        hotRebindActiveRoutesIfNeeded()
+    }
+
+    private func probeCandidates(
+        _ candidates: [MihomoNode],
+        in source: MihomoProxySource,
+        binaryPath: String
+    ) async -> [MihomoNode] {
+        var results: [MihomoNode] = []
+        let maxConcurrency = 4
+        await withTaskGroup(of: MihomoNode.self) { group in
+            var iter = candidates.makeIterator()
+            for _ in 0..<min(maxConcurrency, candidates.count) {
+                if let next = iter.next() {
+                    group.addTask {
+                        var copy = next
+                        if let ms = try? await MihomoRuntimeService.shared.testNodeDelay(
+                            source: source,
+                            nodeName: next.name,
+                            binaryPath: binaryPath
+                        ) {
+                            copy.delayMs = ms
+                            copy.lastTestedAt = Int64(Date().timeIntervalSince1970)
+                        } else {
+                            copy.delayMs = -1
+                            copy.lastTestedAt = Int64(Date().timeIntervalSince1970)
+                        }
+                        return copy
+                    }
+                }
+            }
+            while let finished = await group.next() {
+                results.append(finished)
+                updateNodeDelay(sourceId: source.id, nodeName: finished.name, delayMs: finished.delayMs ?? -1)
+                if let next = iter.next() {
+                    group.addTask {
+                        var copy = next
+                        if let ms = try? await MihomoRuntimeService.shared.testNodeDelay(
+                            source: source,
+                            nodeName: next.name,
+                            binaryPath: binaryPath
+                        ) {
+                            copy.delayMs = ms
+                            copy.lastTestedAt = Int64(Date().timeIntervalSince1970)
+                        } else {
+                            copy.delayMs = -1
+                            copy.lastTestedAt = Int64(Date().timeIntervalSince1970)
+                        }
+                        return copy
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    private func proposeFailover(for account: AntigravityAccount, reason: String) async {
+        guard let binary = mihomoStatus.binaryPath, mihomoStatus.isInstalled else { return }
+        guard let binding = resolvedMihomoBinding(for: account),
+              let source = settings.mihomoSources.first(where: { $0.id == binding.sourceId }) else { return }
+        guard !isFindingFailover else { return }
+        isFindingFailover = true
+        defer { isFindingFailover = false }
+
+        let candidates = ProxyFailoverAdvisor.candidateReplacementNodes(
+            in: source,
+            replacing: binding.nodeName,
+            limit: 6
+        )
+        guard !candidates.isEmpty else { return }
+        let measured = await probeCandidates(candidates, in: source, binaryPath: binary)
+        guard let fastest = ProxyFailoverAdvisor.pickFastestHealthyNode(from: measured) else { return }
+
+        failoverSuggestion = ProxyFailoverSuggestion(
+            accountId: account.id,
+            accountEmail: account.email,
+            sourceId: source.id,
+            sourceName: source.name,
+            failedNodeName: binding.nodeName,
+            suggestedNodeName: fastest.name,
+            suggestedDelayMs: (fastest.delayMs ?? -1) > 0 ? fastest.delayMs : nil,
+            reason: reason
+        )
+    }
+
+    private func checkMissingNodesAfterSubscriptionRefresh(_ refreshed: MihomoProxySource) {
+        let validNames = Set(refreshed.nodes.map(\.name))
+        if let affected = accounts.first(where: { acc in
+            guard let binding = resolvedMihomoBinding(for: acc), binding.sourceId == refreshed.id else { return false }
+            return !validNames.contains(binding.nodeName)
+        }) {
+            Task {
+                await self.proposeFailover(for: affected, reason: "订阅更新后原绑定节点已下线或改名")
+            }
+        }
     }
 
     public func setAppearanceOpacity(backgroundOpacity: Double? = nil, cardOpacity: Double? = nil, persistNow: Bool = true) {
@@ -1125,15 +1470,33 @@ public final class AppViewModel {
         }
     }
 
+    public func setAutoRefreshMinutes(_ minutes: Int) {
+        settings.autoRefreshMinutes = max(0, minutes)
+        persist()
+        scheduleAutoRefreshIfNeeded()
+        if minutes > 0 {
+            showToast("已开启后台自动刷新额度：每 \(minutes) 分钟静默更新")
+        } else {
+            showToast("已关闭后台自动刷新额度")
+        }
+    }
+
     private func scheduleAutoRefreshIfNeeded() {
         autoRefreshTask?.cancel()
         let minutes = settings.autoRefreshMinutes
         guard minutes > 0 else { return }
         autoRefreshTask = Task { [weak self] in
+            // Gentle startup sync 5 seconds after launch so quotas stay fresh immediately
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled, let self, !self.accounts.isEmpty {
+                await self.refreshAllQuotas(onlySelected: false, silent: true)
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(minutes * 60))
                 guard !Task.isCancelled, let self else { break }
-                await self.refreshAllQuotas()
+                if !self.accounts.isEmpty {
+                    await self.refreshAllQuotas(onlySelected: false, silent: true)
+                }
             }
         }
     }
@@ -1409,6 +1772,7 @@ public final class AppViewModel {
 
             // Dismiss modal sheet first (an open SwiftUI sheet blocks NSApp.terminate on macOS),
             // cleanly shut down local proxy & Mihomo daemons, then guarantee process exit.
+            isQuittingForUpdate = true
             showUpdateSheet = false
             LocalProxyRouter.shared.shutdownAll()
             MihomoRuntimeService.shared.shutdownAll()

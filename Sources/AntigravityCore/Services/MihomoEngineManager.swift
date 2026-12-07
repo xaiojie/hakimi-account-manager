@@ -31,7 +31,7 @@ public enum MihomoEngineError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .binaryNotFound:
-            return "未检测到 Mihomo 代理内核，请先在「代理管理」中下载或本地导入 Mihomo 内核"
+            return "未检测到 Mihomo 代理内核，请先在「代理」中下载或本地导入 Mihomo 内核"
         case .downloadFailed(let msg):
             return "下载 Mihomo 内核失败：\(msg)"
         case .extractionFailed(let msg):
@@ -84,7 +84,7 @@ public enum MihomoEngineManager {
             candidates.append((trimmedCustom, "自定义路径"))
         }
 
-        candidates.append((managedBinaryURL.path, "Antigravity Lite 独立内核"))
+        candidates.append((managedBinaryURL.path, "哈基米内置独立内核"))
 
         // Auto-detect Cockpit Tools already-installed Mihomo kernel so user doesn't need to re-download
         let cockpitEngineDir = CockpitImporter.defaultCockpitDirectory.appendingPathComponent("proxy-engine", isDirectory: true)
@@ -240,7 +240,7 @@ public enum MihomoEngineManager {
             isInstalled: true,
             version: version,
             binaryPath: managedBinaryURL.path,
-            sourceDescription: "Antigravity Lite 独立内核",
+            sourceDescription: "哈基米内置独立内核",
             recommendedAssetName: recommendedAssetName
         )
     }

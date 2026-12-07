@@ -11,7 +11,7 @@ public enum MihomoRuntimeError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .engineMissing:
-            return "未安装 Mihomo 代理内核，请先在「Mihomo 代理」中安装或导入内核"
+            return "未安装 Mihomo 代理内核，请先在「代理」中安装或导入内核"
         case .portAllocationFailed:
             return "无法分配本地空闲端口"
         case .startupFailed(let msg):
