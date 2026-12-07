@@ -164,32 +164,38 @@ struct AccountCardView: View {
             }
             .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
 
-            // 4 Inline Radial Micro-Rings
-            if !ringItems.isEmpty {
-                HStack(spacing: 12) {
-                    ForEach(ringItems) { item in
-                        HStack(spacing: 6) {
-                            QuotaRingView(percentage: item.percentage, size: 30, lineWidth: 3)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.shortLabel)
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(StudioTheme.inkSecondary)
-                                Text(item.countdown)
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(StudioTheme.inkMuted)
+            // 4 Inline Radial Micro-Rings (strictly fixed column widths for vertical alignment across rows)
+            Group {
+                if !ringItems.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(ringItems) { item in
+                            HStack(spacing: 6) {
+                                QuotaRingView(percentage: item.percentage, size: 30, lineWidth: 3)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.shortLabel)
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                        .lineLimit(1)
+                                    Text(item.countdown)
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(StudioTheme.inkMuted)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                                .frame(width: 56, alignment: .leading)
                             }
-                            .frame(width: 48, alignment: .leading)
                         }
                     }
+                } else {
+                    Text("暂无配额")
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.inkMuted)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
-            } else {
-                Text("暂无配额")
-                    .font(.caption)
-                    .foregroundStyle(StudioTheme.inkMuted)
-                    .frame(width: 140)
             }
+            .frame(width: 398, alignment: .leading)
 
-            // Right Direct Actions
+            // Right Direct Actions (strictly aligned columns even when 2FA is absent)
             HStack(spacing: 6) {
                 Button(action: onSwitch) {
                     HStack(spacing: 4) {
@@ -198,7 +204,7 @@ struct AccountCardView: View {
                         Text(isCurrent ? "启动" : "切号")
                             .font(.system(size: 11.5, weight: .bold))
                     }
-                    .padding(.horizontal, 10)
+                    .frame(width: 60)
                     .padding(.vertical, 6)
                     .background(
                         isCurrent ? AnyShapeStyle(StudioTheme.surfaceElevated) : AnyShapeStyle(StudioTheme.solarGradient),
@@ -220,6 +226,10 @@ struct AccountCardView: View {
                         size: 28,
                         action: onCopyTwoFactor
                     )
+                } else {
+                    Color.clear
+                        .frame(width: 28, height: 28)
+                        .accessibilityHidden(true)
                 }
 
                 StudioIconButton(
@@ -383,6 +393,10 @@ struct AccountCardView: View {
                             size: 28,
                             action: onCopyTwoFactor
                         )
+                    } else {
+                        Color.clear
+                            .frame(width: 28, height: 28)
+                            .accessibilityHidden(true)
                     }
                     StudioIconButton(systemName: "arrow.clockwise", tooltip: "刷新配额", isLoading: isRefreshing, size: 28, action: onRefresh)
                     StudioIconButton(systemName: "key", tooltip: "重新授权", size: 28, action: onReauth)
