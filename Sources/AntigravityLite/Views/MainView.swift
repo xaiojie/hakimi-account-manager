@@ -101,6 +101,10 @@ struct MainView: View {
             InstallPluginSheet(viewModel: viewModel)
                 .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $viewModel.showUpdateSheet) {
+            UpdateSheet(viewModel: viewModel)
+                .preferredColorScheme(.dark)
+        }
     }
 
     // MARK: - Single-Layer GPU-Cached Background
@@ -337,6 +341,26 @@ struct MainView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(viewModel.pluginBusyId != nil)
+                }
+
+                if let update = viewModel.availableUpdate {
+                    Button {
+                        viewModel.showUpdateSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("v\(update.version)")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5.5)
+                        .background(StudioTheme.mint.opacity(0.22), in: Capsule())
+                        .overlay(Capsule().stroke(StudioTheme.mint.opacity(0.65), lineWidth: 1))
+                        .foregroundStyle(StudioTheme.mint)
+                    }
+                    .buttonStyle(.plain)
+                    .help("发现新版本 \(update.tagName)，点击查看并一键更新")
                 }
 
                 // Quick Appearance / Transparency Popover Button

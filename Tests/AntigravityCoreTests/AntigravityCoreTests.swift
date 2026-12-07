@@ -622,4 +622,47 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertEqual(pluginsAfter?["swarm"]?["enabled"] as? Bool, true)
         XCTAssertEqual(userSettingsAfter?["themeMode"] as? String, "THEME_MODE_DARK")
     }
+
+    func testAppUpdateSemVerChecksumAndReleaseJSONParsing() throws {
+        XCTAssertEqual(AppUpdateService.compareVersions("1.0.0", "1.0.1"), .orderedAscending)
+        XCTAssertEqual(AppUpdateService.compareVersions("v1.2.0", "v1.10.0"), .orderedAscending)
+        XCTAssertEqual(AppUpdateService.compareVersions("v1.1.0", "1.1.0"), .orderedSame)
+        XCTAssertEqual(AppUpdateService.compareVersions("2.0.0", "1.9.9"), .orderedDescending)
+
+        let sums = """
+        da09cd47a12d8e7ac2e20fbacbe807a2c9c675bd496348b5f9b0c962211c5641  HakimiAccountManager-v1.1.0-macos-arm64.dmg
+        F4B70FE07B2D0B11F306D4FF92CDB95F226DDDC452FD4F63BC7878EA8B133C44  HakimiAccountManager-v1.1.0-macos-arm64.zip
+        """
+        XCTAssertEqual(
+            AppUpdateService.parseSHA256Checksum(from: sums, matchingFileName: "HakimiAccountManager-v1.1.0-macos-arm64.zip"),
+            "f4b70fe07b2d0b11f306d4ff92cdb95f226dddc452fd4f63bc7878ea8b133c44"
+        )
+        XCTAssertNil(AppUpdateService.parseSHA256Checksum(from: sums, matchingFileName: "missing.zip"))
+
+        let json = """
+        {
+          "tag_name": "v1.1.0",
+          "name": "v1.1.0 — 哈基米账号管理助手",
+          "body": "新增应用内一键在线更新与 GitHub Actions 自动发版。",
+          "published_at": "2026-12-07T02:21:00Z",
+          "html_url": "https://github.com/xaiojie/hakimi-account-manager/releases/tag/v1.1.0",
+          "assets": [
+            {
+              "name": "HakimiAccountManager-v1.1.0-macos-arm64.zip",
+              "size": 3250000,
+              "browser_download_url": "https://example.com/app.zip"
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "size": 220,
+              "browser_download_url": "https://example.com/SHA256SUMS.txt"
+            }
+          ]
+        }
+        """
+        let release = try AppUpdateService.parseGitHubReleaseJSON(Data(json.utf8))
+        XCTAssertEqual(release.version, "1.1.0")
+        XCTAssertEqual(release.zipFileName, "HakimiAccountManager-v1.1.0-macos-arm64.zip")
+        XCTAssertEqual(release.sha256URL, "https://example.com/SHA256SUMS.txt")
+    }
 }

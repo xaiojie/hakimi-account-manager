@@ -48,6 +48,15 @@ public final class AppViewModel {
     public var pluginLogs: [String] = []
     public var showPluginLogConsole: Bool = false
 
+    // In-App Auto Update State
+    public var currentAppVersion: String = AppUpdateService.currentAppVersion()
+    public var availableUpdate: AppReleaseInfo?
+    public var isCheckingUpdate: Bool = false
+    public var isInstallingUpdate: Bool = false
+    public var updateProgress: Double = 0
+    public var updateStatusText: String = ""
+    public var updateError: String?
+
     // Mihomo Kernel & Subscription State
     public var mihomoStatus: MihomoEngineStatus = MihomoEngineStatus(isInstalled: false)
     public var isDownloadingMihomo: Bool = false
@@ -81,6 +90,7 @@ public final class AppViewModel {
     public var showAddTwoFactorSheet: Bool = false
     public var editingTwoFactorEntry: TwoFactorEntry?
     public var showInstallPluginSheet: Bool = false
+    public var showUpdateSheet: Bool = false
 
     // Active OAuth Session
     public var oauthSession: OAuthSessionInfo?
@@ -383,6 +393,7 @@ public final class AppViewModel {
                 self.liveTunnelVersion &+= 1
             }
             await self.syncMissingAvatars()
+            await self.checkForUpdates(silent: true)
         }
     }
 
@@ -1315,6 +1326,85 @@ public final class AppViewModel {
         pluginLogs.append(line)
         if pluginLogs.count > 200 {
             pluginLogs.removeFirst(pluginLogs.count - 200)
+        }
+    }
+
+    // MARK: - In-App Self Update
+
+    public func checkForUpdates(silent: Bool = false) async {
+        guard !isCheckingUpdate && !isInstallingUpdate else { return }
+        isCheckingUpdate = true
+        updateError = nil
+        defer { isCheckingUpdate = false }
+
+        let proxy = (try? await resolveLiveProxy(for: currentAccount)) ?? .followSystem
+        do {
+            let result = try await AppUpdateService.checkForUpdates(
+                proxy: proxy,
+                currentVersion: currentAppVersion
+            )
+            switch result {
+            case .updateAvailable(_, let release):
+                availableUpdate = release
+                if !silent {
+                    showUpdateSheet = true
+                }
+            case .upToDate(_, let latest):
+                availableUpdate = nil
+                if !silent {
+                    showToast("当前已是最新版本 v\(latest)")
+                }
+            }
+        } catch {
+            if !silent {
+                updateError = error.localizedDescription
+                showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    public func downloadAndInstallUpdate() async {
+        guard let release = availableUpdate, !isInstallingUpdate else { return }
+        updateError = nil
+
+        let targetAppURL: URL
+        do {
+            targetAppURL = try AppUpdateService.validateInstallTarget()
+        } catch {
+            updateError = error.localizedDescription
+            return
+        }
+
+        isInstallingUpdate = true
+        updateProgress = 0.02
+        updateStatusText = "正在准备下载新版本 \(release.tagName)..."
+
+        let proxy = (try? await resolveLiveProxy(for: currentAccount)) ?? .followSystem
+        do {
+            let stagedApp = try await AppUpdateService.downloadAndStageUpdate(
+                release: release,
+                proxy: proxy
+            ) { [weak self] prog, msg in
+                Task { @MainActor in
+                    self?.updateProgress = prog
+                    self?.updateStatusText = msg
+                }
+            }
+
+            updateStatusText = "正在替换应用并自动重启..."
+            try AppUpdateService.launchDetachedSelfUpdater(
+                stagedAppURL: stagedApp,
+                targetAppURL: targetAppURL
+            )
+
+            // Gracefully tear down router & Mihomo children so the new version immediately rebinds the same loopback port
+            LocalProxyRouter.shared.shutdownAll()
+            MihomoRuntimeService.shared.shutdownAll()
+            try? await Task.sleep(for: .milliseconds(250))
+            NSApp.terminate(nil)
+        } catch {
+            isInstallingUpdate = false
+            updateError = error.localizedDescription
         }
     }
 }

@@ -4,6 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="哈基米账号管理助手"
 BUNDLE_NAME="AntigravityLite"
+RAW_VERSION="${APP_VERSION:-1.0.0}"
+CLEAN_VERSION="${RAW_VERSION#v}"
+BUILD_NUMBER="${APP_BUILD_NUMBER:-1}"
+MAKE_RELEASE_ASSETS="0"
+if [[ "${1:-}" == "--release-assets" ]]; then
+  MAKE_RELEASE_ASSETS="1"
+fi
 BUILD_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 XCODE_DEV_DIR="${DEVELOPER_DIR:-/Volumes/OS/Applications/Xcode.app/Contents/Developer}"
@@ -12,7 +19,7 @@ if [[ -d "$XCODE_DEV_DIR" ]]; then
   export DEVELOPER_DIR="$XCODE_DEV_DIR"
 fi
 
-echo "==> Building $BUNDLE_NAME (Release) with DEVELOPER_DIR=${DEVELOPER_DIR:-system}..."
+echo "==> Building $BUNDLE_NAME v$CLEAN_VERSION (Release) with DEVELOPER_DIR=${DEVELOPER_DIR:-system}..."
 cd "$ROOT_DIR"
 swift build -c release
 
@@ -245,9 +252,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>$CLEAN_VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$BUILD_NUMBER</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -259,5 +266,31 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 PLIST
 
 codesign --force --deep --sign - "$APP_BUNDLE"
-echo "==> Packaged successfully: $APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+echo "==> Packaged successfully: $APP_BUNDLE (v$CLEAN_VERSION)"
 du -sh "$APP_BUNDLE"
+
+if [[ "$MAKE_RELEASE_ASSETS" == "1" ]]; then
+  ARCH_TAG="$(uname -m)"
+  REL_DIR="$BUILD_DIR/release"
+  DMG_STAGE="$BUILD_DIR/dmg-stage"
+  rm -rf "$REL_DIR" "$DMG_STAGE"
+  mkdir -p "$REL_DIR" "$DMG_STAGE"
+
+  ZIP_NAME="HakimiAccountManager-v${CLEAN_VERSION}-macos-${ARCH_TAG}.zip"
+  DMG_NAME="HakimiAccountManager-v${CLEAN_VERSION}-macos-${ARCH_TAG}.dmg"
+
+  echo "==> Creating release ZIP: $ZIP_NAME"
+  ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$REL_DIR/$ZIP_NAME"
+
+  echo "==> Creating release DMG: $DMG_NAME"
+  cp -R "$APP_BUNDLE" "$DMG_STAGE/"
+  ln -s /Applications "$DMG_STAGE/Applications"
+  hdiutil create -volname "${APP_NAME} v${CLEAN_VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$REL_DIR/$DMG_NAME"
+  rm -rf "$DMG_STAGE"
+
+  (cd "$REL_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS.txt)
+  echo "==> Release assets ready in $REL_DIR:"
+  ls -lh "$REL_DIR"
+  cat "$REL_DIR/SHA256SUMS.txt"
+fi

@@ -211,6 +211,58 @@ struct SettingsSheet: View {
                             }
                         }
                     }
+
+                    // Section 5: Software Version & In-App Update
+                    settingsCard(title: "软件版本与在线更新") {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 7) {
+                                    Text("哈基米账号管理助手")
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(StudioTheme.inkPrimary)
+                                    Text("v\(viewModel.currentAppVersion)")
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.white.opacity(0.10), in: Capsule())
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                }
+                                if let update = viewModel.availableUpdate {
+                                    Text("发现新版本 \(update.tagName)（\(update.formattedSize)），支持应用内一键校验更新")
+                                        .font(.caption)
+                                        .foregroundStyle(StudioTheme.mint)
+                                } else {
+                                    Text("自动经由本地 Mihomo 代理检测 GitHub Releases 新版本并原地更新")
+                                        .font(.caption)
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                }
+                            }
+
+                            Spacer()
+
+                            if let url = URL(string: AppUpdateService.releasesPageURL) {
+                                StudioIconButton(systemName: "arrow.up.right.square", tooltip: "打开 GitHub Releases 页面", size: 28) {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+
+                            if let update = viewModel.availableUpdate {
+                                StudioPrimaryButton(title: "升级 v\(update.version)", systemImage: "arrow.down.circle.fill", compact: true) {
+                                    dismiss()
+                                    viewModel.showUpdateSheet = true
+                                }
+                            } else {
+                                StudioSecondaryButton(
+                                    title: viewModel.isCheckingUpdate ? "检查中..." : "检查更新",
+                                    systemImage: "arrow.clockwise",
+                                    isDisabled: viewModel.isCheckingUpdate,
+                                    compact: true
+                                ) {
+                                    Task { await viewModel.checkForUpdates(silent: false) }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
