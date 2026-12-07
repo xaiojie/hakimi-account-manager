@@ -70,7 +70,7 @@ jobs:
             echo ""
             echo "**安装与升级说明**"
             echo "- **macOS (Apple Silicon)**：已安装用户可直接在应用内点击「检查更新」一键原地升级；全新安装请下载 \`HakimiAccountManager-v${VERSION}-macos-arm64.dmg\`，打开后按箭头拖入 \`Applications\`。"
-            echo "- **Windows (x64)**：下载 \`HakimiAccountManager-v${VERSION}-windows-x64-setup.exe\`（推荐中文安装向导）或 \`.msi\` 直接安装运行。"
+            echo "- **Windows (x64)**：下载 \`HakimiAccountManager-v${VERSION}-windows-x64-setup.exe\`（推荐中文安装向导）或 \`HakimiAccountManager-v${VERSION}-windows-x64-portable.zip\`（免安装绿色版）直接运行。"
             if [[ -n "$PREV_TAG" ]]; then
               echo ""
               echo "完整代码对比：https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
@@ -158,26 +158,26 @@ jobs:
         shell: pwsh
         run: cargo test
 
-      - name: Build Tauri Windows installers (NSIS .exe & WiX .msi)
+      - name: Build Tauri Windows installer (NSIS .exe)
         working-directory: windows
         shell: pwsh
-        run: npx tauri build
+        run: npx tauri build --bundles nsis
 
-      - name: Collect renamed Windows Release assets
+      - name: Collect renamed Windows Release assets (.exe & portable .zip)
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
           New-Item -ItemType Directory -Force -Path windows-release | Out-Null
           $nsis = Get-ChildItem -Path windows/src-tauri/target/release/bundle/nsis -Filter "*.exe" | Select-Object -First 1
-          $msi = Get-ChildItem -Path windows/src-tauri/target/release/bundle/msi -Filter "*.msi" | Select-Object -First 1
           if ($nsis) {
             Copy-Item $nsis.FullName "windows-release/HakimiAccountManager-v$ver-windows-x64-setup.exe"
           } else {
             throw "NSIS installer .exe not found"
           }
-          if ($msi) {
-            Copy-Item $msi.FullName "windows-release/HakimiAccountManager-v$ver-windows-x64.msi"
-          }
+          $portableDir = "windows-portable-staging"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item "windows/src-tauri/target/release/hakimi-account-manager.exe" "$portableDir/哈基米账号管理助手.exe"
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "windows-release/HakimiAccountManager-v$ver-windows-x64-portable.zip" -Force
           Get-ChildItem windows-release
 
       - name: Upload Windows build artifacts
