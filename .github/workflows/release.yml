@@ -1,4 +1,4 @@
-name: Build and Release macOS App
+name: Build and Release macOS & Windows Apps
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.2)'
+        description: 'Release tag (e.g. v1.3.0)'
         required: true
         type: string
 
@@ -15,9 +15,12 @@ permissions:
   contents: write
 
 jobs:
-  release-macos:
-    name: Build & Publish macOS (arm64)
+  build-macos:
+    name: Build macOS (arm64)
     runs-on: macos-15
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,7 +42,6 @@ jobs:
           echo "Resolved tag=${TAG}, version=${VERSION}"
 
       - name: Generate Chinese Release Notes
-        id: notes
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           VERSION="${{ steps.meta.outputs.version }}"
@@ -67,8 +69,8 @@ jobs:
             echo ""
             echo ""
             echo "**安装与升级说明**"
-            echo "- 已安装用户可直接在应用内点击「检查更新」一键原地升级，所有本地数据 100% 保留；"
-            echo "- 全新安装请下载下方 \`HakimiAccountManager-v${VERSION}-macos-arm64.dmg\`，打开后按界面箭头将应用拖入 \`Applications\` 文件夹。"
+            echo "- **macOS (Apple Silicon)**：已安装用户可直接在应用内点击「检查更新」一键原地升级；全新安装请下载 \`HakimiAccountManager-v${VERSION}-macos-arm64.dmg\`，打开后按箭头拖入 \`Applications\`。"
+            echo "- **Windows (x64)**：下载 \`HakimiAccountManager-v${VERSION}-windows-x64-setup.exe\`（推荐中文安装向导）或 \`.msi\` 直接安装运行。"
             if [[ -n "$PREV_TAG" ]]; then
               echo ""
               echo "完整代码对比：https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
@@ -79,32 +81,146 @@ jobs:
       - name: Run Swift unit tests
         run: swift test
 
-      - name: Build and package macOS Release assets (.app, .dmg, .zip, SHA256SUMS)
+      - name: Build and package macOS Release assets (.dmg, .zip)
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}
           APP_BUILD_NUMBER: ${{ github.run_number }}
         run: |
           chmod +x scripts/package_app.sh
           ./scripts/package_app.sh --release-assets
+          cp release-notes.md dist/release/release-notes.md
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: |
+            dist/release/HakimiAccountManager-v${{ steps.meta.outputs.version }}-macos-arm64.dmg
+            dist/release/HakimiAccountManager-v${{ steps.meta.outputs.version }}-macos-arm64.zip
+            dist/release/release-notes.md
+
+  build-windows:
+    name: Build Windows (x64 Tauri 2)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $version = $tag.TrimStart('v', 'V')
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved Windows tag=$tag version=$version"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Sync version into Windows project manifests
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          # package.json
+          $pkg = Get-Content windows/package.json -Raw | ConvertFrom-Json
+          $pkg.version = $ver
+          $pkg | ConvertTo-Json -Depth 10 | Set-Content windows/package.json -Encoding UTF8
+          # tauri.conf.json
+          $conf = Get-Content windows/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $conf.version = $ver
+          $conf | ConvertTo-Json -Depth 15 | Set-Content windows/src-tauri/tauri.conf.json -Encoding UTF8
+          # Cargo.toml
+          $cargo = Get-Content windows/src-tauri/Cargo.toml -Raw
+          $cargo = [regex]::Replace($cargo, '(?m)^version = "[^"]+"', "version = `"$ver`"", 1)
+          Set-Content windows/src-tauri/Cargo.toml -Value $cargo -Encoding UTF8
+
+      - name: Install frontend dependencies & build React UI
+        working-directory: windows
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Run Rust unit tests
+        working-directory: windows/src-tauri
+        shell: pwsh
+        run: cargo test
+
+      - name: Build Tauri Windows installers (NSIS .exe & WiX .msi)
+        working-directory: windows
+        shell: pwsh
+        run: npx tauri build
+
+      - name: Collect renamed Windows Release assets
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path windows-release | Out-Null
+          $nsis = Get-ChildItem -Path windows/src-tauri/target/release/bundle/nsis -Filter "*.exe" | Select-Object -First 1
+          $msi = Get-ChildItem -Path windows/src-tauri/target/release/bundle/msi -Filter "*.msi" | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "windows-release/HakimiAccountManager-v$ver-windows-x64-setup.exe"
+          } else {
+            throw "NSIS installer .exe not found"
+          }
+          if ($msi) {
+            Copy-Item $msi.FullName "windows-release/HakimiAccountManager-v$ver-windows-x64.msi"
+          }
+          Get-ChildItem windows-release
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: windows-release/*
+
+  publish-release:
+    name: Publish Unified GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-assets
+          path: release-dist
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-assets
+          path: release-dist
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd release-dist
+          sha256sum HakimiAccountManager-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-macos.outputs.tag }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
+          cd release-dist
+          FILES=(HakimiAccountManager-* SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file release-notes.md
-            gh release upload "$TAG" \
-              "dist/release/HakimiAccountManager-v${VERSION}-macos-arm64.dmg" \
-              "dist/release/HakimiAccountManager-v${VERSION}-macos-arm64.zip" \
-              "dist/release/SHA256SUMS.txt" \
-              --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" \
-              "dist/release/HakimiAccountManager-v${VERSION}-macos-arm64.dmg" \
-              "dist/release/HakimiAccountManager-v${VERSION}-macos-arm64.zip" \
-              "dist/release/SHA256SUMS.txt" \
-              --title "${TAG} — 哈基米账号管理助手" \
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "${TAG} — 哈基米账号管理助手 (macOS & Windows)" \
               --notes-file release-notes.md
           fi

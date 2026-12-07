@@ -1,0 +1,894 @@
+use crate::models::{
+    AccountProxyConfig, AntigravityAccount, AppSettings, MihomoEngineStatus, MihomoNode,
+    MihomoProxySource, ProxyExitInfo, ResolvedProxy, SubscriptionTrafficUsage,
+};
+use crate::oauth;
+use crate::proxy_router::{self, RouteUpstream};
+use crate::store;
+use once_cell::sync::Lazy;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::net::TcpListener as StdTcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+
+pub const PINNED_MIHOMO_VERSION: &str = "1.19.33";
+
+struct RunningTunnel {
+    child: Child,
+    mixed_port: u16,
+    controller_port: u16,
+    secret: String,
+    runtime_dir: PathBuf,
+}
+
+static TUNNELS: Lazy<Mutex<HashMap<String, RunningTunnel>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+pub fn managed_mihomo_dir() -> PathBuf {
+    store::storage_dir().join("mihomo")
+}
+
+pub fn managed_mihomo_binary() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        managed_mihomo_dir().join("mihomo.exe")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        managed_mihomo_dir().join("mihomo")
+    }
+}
+
+pub fn detect_engine_status(custom_path: &str) -> MihomoEngineStatus {
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+    let trimmed = custom_path.trim();
+    if !trimmed.is_empty() {
+        candidates.push((PathBuf::from(trimmed), "自定义路径"));
+    }
+    candidates.push((managed_mihomo_binary(), "哈基米内置独立内核"));
+
+    // Reuse Cockpit Tools already-installed mihomo engine if present
+    if let Some(home) = dirs::home_dir() {
+        let cockpit_dir = home.join(".antigravity_cockpit").join("proxy-engine");
+        if let Ok(entries) = fs::read_dir(cockpit_dir) {
+            for e in entries.flatten() {
+                #[cfg(target_os = "windows")]
+                let bin = e.path().join("mihomo.exe");
+                #[cfg(not(target_os = "windows"))]
+                let bin = e.path().join("mihomo");
+                if bin.is_file() {
+                    candidates.push((bin, "复用本机已安装内核"));
+                }
+            }
+        }
+    }
+
+    for (path, desc) in candidates {
+        if path.is_file() {
+            let ver = probe_mihomo_version(&path);
+            return MihomoEngineStatus {
+                is_installed: true,
+                binary_path: Some(path.to_string_lossy().to_string()),
+                version: ver,
+                source_description: desc.to_string(),
+            };
+        }
+    }
+
+    MihomoEngineStatus {
+        is_installed: false,
+        binary_path: None,
+        version: None,
+        source_description: "未检测到 Mihomo 内核".to_string(),
+    }
+}
+
+fn probe_mihomo_version(bin: &Path) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("-v");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split_whitespace()
+        .find(|tok| tok.starts_with('v') && tok.chars().nth(1).map(|c| c.is_ascii_digit()).unwrap_or(false))
+        .map(ToString::to_string)
+}
+
+pub async fn download_official_kernel(proxy: &ResolvedProxy) -> Result<MihomoEngineStatus, String> {
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+
+    #[cfg(target_os = "windows")]
+    let asset = format!("mihomo-windows-{arch}-v{PINNED_MIHOMO_VERSION}.zip");
+    #[cfg(target_os = "macos")]
+    let asset = format!("mihomo-darwin-{arch}-v{PINNED_MIHOMO_VERSION}.gz");
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let asset = format!("mihomo-linux-{arch}-v{PINNED_MIHOMO_VERSION}.gz");
+
+    let url = format!(
+        "https://github.com/MetaCubeX/mihomo/releases/download/v{PINNED_MIHOMO_VERSION}/{asset}"
+    );
+    let client = oauth::build_http_client(proxy, 120)?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 Mihomo 内核失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载 Mihomo 内核失败 (HTTP {})", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取内核下载数据失败: {e}"))?;
+
+    let dir = managed_mihomo_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建内核目录失败: {e}"))?;
+    let dest = managed_mihomo_binary();
+
+    if asset.ends_with(".zip") {
+        let reader = std::io::Cursor::new(bytes);
+        let mut archive =
+            zip::ZipArchive::new(reader).map_err(|e| format!("解压 Mihomo zip 失败: {e}"))?;
+        let mut extracted = false;
+        for i in 0..archive.len() {
+            let mut file = archive
+                .by_index(i)
+                .map_err(|e| format!("读取 zip 条目失败: {e}"))?;
+            if file.name().to_lowercase().ends_with(".exe") {
+                let mut buf = Vec::new();
+                file.read_to_end(&mut buf)
+                    .map_err(|e| format!("解压 mihomo.exe 失败: {e}"))?;
+                fs::write(&dest, &buf).map_err(|e| format!("写入 mihomo.exe 失败: {e}"))?;
+                extracted = true;
+                break;
+            }
+        }
+        if !extracted {
+            return Err("压缩包中未找到 mihomo.exe".to_string());
+        }
+    } else {
+        let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
+        let mut out = Vec::new();
+        decoder
+            .read_to_end(&mut out)
+            .map_err(|e| format!("解压 Mihomo gz 失败: {e}"))?;
+        fs::write(&dest, &out).map_err(|e| format!("写入 Mihomo 内核失败: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    Ok(detect_engine_status(""))
+}
+
+/// Fetches a Clash/Mihomo YAML/JSON subscription URL and parses proxies, groups, and traffic headers.
+pub async fn fetch_subscription(
+    url_str: &str,
+    custom_name: Option<String>,
+    existing_id: Option<String>,
+    proxy: &ResolvedProxy,
+) -> Result<MihomoProxySource, String> {
+    let trimmed = url_str.trim();
+    if trimmed.is_empty() {
+        return Err("请输入有效的订阅链接".to_string());
+    }
+    let client = oauth::build_http_client(proxy, 25)?;
+    let resp = client
+        .get(trimmed)
+        .header("User-Agent", "clash-verge/v2.0.0 mihomo/1.19")
+        .send()
+        .await
+        .map_err(|e| format!("拉取订阅失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("订阅接口返回 HTTP {}", resp.status()));
+    }
+
+    let usage = resp
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|h| h.to_str().ok())
+        .and_then(parse_subscription_userinfo);
+
+    let name_from_header = resp
+        .headers()
+        .get("content-disposition")
+        .and_then(|h| h.to_str().ok())
+        .and_then(extract_filename_from_disposition);
+
+    let raw_text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取订阅正文失败: {e}"))?;
+
+    let (nodes, is_json) = parse_mihomo_nodes(&raw_text)?;
+    if nodes.is_empty() {
+        return Err("订阅内容中未解析到可用节点，请确认是否为 Clash/Mihomo YAML 配置".to_string());
+    }
+
+    let final_name = custom_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(name_from_header)
+        .or_else(|| {
+            url::Url::parse(trimmed)
+                .ok()
+                .and_then(|u| u.host_str().map(ToString::to_string))
+        })
+        .unwrap_or_else(|| "Mihomo 订阅".to_string());
+
+    Ok(MihomoProxySource {
+        id: existing_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        name: final_name,
+        kind: "subscription".to_string(),
+        subscription_url: Some(trimmed.to_string()),
+        raw_config_text: raw_text,
+        config_is_json: is_json,
+        nodes,
+        usage,
+        updated_at: chrono::Utc::now().timestamp(),
+        last_error: None,
+    })
+}
+
+pub fn parse_manual_yaml_source(
+    raw_yaml: &str,
+    custom_name: Option<String>,
+) -> Result<MihomoProxySource, String> {
+    let (nodes, is_json) = parse_mihomo_nodes(raw_yaml)?;
+    if nodes.is_empty() {
+        return Err("配置中未找到有效的 proxies 节点列表".to_string());
+    }
+    Ok(MihomoProxySource {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: custom_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "自定义配置".to_string()),
+        kind: "manualConfig".to_string(),
+        subscription_url: None,
+        raw_config_text: raw_yaml.to_string(),
+        config_is_json: is_json,
+        nodes,
+        usage: None,
+        updated_at: chrono::Utc::now().timestamp(),
+        last_error: None,
+    })
+}
+
+pub fn parse_mihomo_nodes(raw: &str) -> Result<(Vec<MihomoNode>, bool), String> {
+    let trimmed = raw.trim();
+    let is_json = trimmed.starts_with('{');
+    let root: serde_yaml::Value = if is_json {
+        let j: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("JSON 解析失败: {e}"))?;
+        serde_yaml::to_value(j).map_err(|e| format!("转换配置失败: {e}"))?
+    } else {
+        serde_yaml::from_str(trimmed).map_err(|e| format!("YAML 解析失败: {e}"))?
+    };
+
+    let mut nodes: Vec<MihomoNode> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if let Some(groups) = root.get("proxy-groups").and_then(|v| v.as_sequence()) {
+        for g in groups {
+            let Some(name) = g.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let proto = g
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("select")
+                .to_string();
+            let members: Vec<String> = g
+                .get("proxies")
+                .and_then(|v| v.as_sequence())
+                .map(|seq| {
+                    seq.iter()
+                        .filter_map(|m| m.as_str().map(ToString::to_string))
+                        .filter(|m| {
+                            !matches!(
+                                m.to_uppercase().as_str(),
+                                "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "PASS-RULE"
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let node = MihomoNode {
+                name: name.to_string(),
+                protocol_type: proto,
+                is_group: true,
+                members,
+                delay_ms: None,
+                last_tested_at: None,
+            };
+            if !node.is_built_in_control_node() && seen.insert(node.name.clone()) {
+                nodes.push(node);
+            }
+        }
+    }
+
+    if let Some(proxies) = root.get("proxies").and_then(|v| v.as_sequence()) {
+        for p in proxies {
+            let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let proto = p
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("proxy")
+                .to_string();
+            let node = MihomoNode {
+                name: name.to_string(),
+                protocol_type: proto,
+                is_group: false,
+                members: Vec::new(),
+                delay_ms: None,
+                last_tested_at: None,
+            };
+            if !node.is_built_in_control_node() && seen.insert(node.name.clone()) {
+                nodes.push(node);
+            }
+        }
+    }
+
+    Ok((nodes, is_json))
+}
+
+fn parse_subscription_userinfo(header: &str) -> Option<SubscriptionTrafficUsage> {
+    let mut upload = 0u64;
+    let mut download = 0u64;
+    let mut total = 0u64;
+    let mut expire: Option<i64> = None;
+    for part in header.split(';') {
+        let mut kv = part.trim().splitn(2, '=');
+        let k = kv.next()?.trim().to_lowercase();
+        let v = kv.next()?.trim();
+        match k.as_str() {
+            "upload" => upload = v.parse().unwrap_or(0),
+            "download" => download = v.parse().unwrap_or(0),
+            "total" => total = v.parse().unwrap_or(0),
+            "expire" => expire = v.parse().ok(),
+            _ => {}
+        }
+    }
+    Some(SubscriptionTrafficUsage {
+        upload_bytes: upload,
+        download_bytes: download,
+        total_bytes: total,
+        expire_timestamp: expire,
+    })
+}
+
+fn extract_filename_from_disposition(header: &str) -> Option<String> {
+    for part in header.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed.strip_prefix("filename*=UTF-8''") {
+            if let Ok(decoded) = url::form_urlencoded::parse(rest.as_bytes())
+                .map(|(k, _)| k.into_owned())
+                .next()
+                .ok_or(())
+            {
+                return Some(decoded);
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("filename=") {
+            return Some(rest.trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+fn allocate_free_port() -> Result<u16, String> {
+    let l = StdTcpListener::bind("127.0.0.1:0").map_err(|e| format!("分配端口失败: {e}"))?;
+    Ok(l.local_addr().map_err(|e| e.to_string())?.port())
+}
+
+fn build_normalized_mihomo_config(
+    source: &MihomoProxySource,
+    target_node: &str,
+    mixed_port: u16,
+    controller_port: u16,
+    secret: &str,
+) -> Result<String, String> {
+    let mut root: serde_yaml::Mapping = serde_yaml::from_str(&source.raw_config_text)
+        .map_err(|e| format!("解析订阅 YAML 失败: {e}"))?;
+
+    // Remove conflicting listener keys
+    for key in [
+        "port",
+        "socks-port",
+        "redir-port",
+        "tproxy-port",
+        "mixed-port",
+        "tun",
+        "listeners",
+        "external-controller",
+        "external-controller-tls",
+        "secret",
+        "external-ui",
+        "rules",
+        "rule-providers",
+        "mode",
+        "allow-lan",
+        "bind-address",
+        "log-level",
+        "ipv6",
+    ] {
+        root.remove(serde_yaml::Value::String(key.to_string()));
+    }
+
+    root.insert("mixed-port".into(), serde_yaml::Value::from(mixed_port));
+    root.insert("allow-lan".into(), serde_yaml::Value::from(false));
+    root.insert("bind-address".into(), serde_yaml::Value::from("127.0.0.1"));
+    root.insert("mode".into(), serde_yaml::Value::from("rule"));
+    root.insert("log-level".into(), serde_yaml::Value::from("warning"));
+    root.insert("ipv6".into(), serde_yaml::Value::from(false));
+    root.insert(
+        "external-controller".into(),
+        serde_yaml::Value::from(format!("127.0.0.1:{controller_port}")),
+    );
+    root.insert("secret".into(), serde_yaml::Value::from(secret));
+
+    // Self-contained DoH DNS (zero GeoSite.dat downloads)
+    let dns_yaml: serde_yaml::Value = serde_yaml::from_str(
+        r#"
+enable: true
+ipv6: false
+enhanced-mode: normal
+default-nameserver: [223.5.5.5, 119.29.29.29, 1.1.1.1]
+nameserver: [https://dns.alidns.com/dns-query, https://doh.pub/dns-query, https://1.1.1.1/dns-query]
+"#,
+    )
+    .unwrap();
+    root.insert("dns".into(), dns_yaml);
+
+    // Ensure dedicated AGY_EXIT selector group pointing to target_node
+    let mut groups_seq = root
+        .get(&serde_yaml::Value::String("proxy-groups".to_string()))
+        .and_then(|v| v.as_sequence())
+        .cloned()
+        .unwrap_or_default();
+    groups_seq.retain(|g| g.get("name").and_then(|v| v.as_str()) != Some("AGY_EXIT"));
+
+    let mut exit_group = serde_yaml::Mapping::new();
+    exit_group.insert("name".into(), serde_yaml::Value::from("AGY_EXIT"));
+    exit_group.insert("type".into(), serde_yaml::Value::from("select"));
+    exit_group.insert(
+        "proxies".into(),
+        serde_yaml::Value::Sequence(vec![serde_yaml::Value::from(target_node)]),
+    );
+    groups_seq.push(serde_yaml::Value::Mapping(exit_group));
+    root.insert(
+        "proxy-groups".into(),
+        serde_yaml::Value::Sequence(groups_seq),
+    );
+
+    root.insert(
+        "rules".into(),
+        serde_yaml::Value::Sequence(vec![serde_yaml::Value::from("MATCH,AGY_EXIT")]),
+    );
+
+    serde_yaml::to_string(&serde_yaml::Value::Mapping(root))
+        .map_err(|e| format!("生成 Mihomo 运行配置失败: {e}"))
+}
+
+pub async fn ensure_tunnel_for_node(
+    source: &MihomoProxySource,
+    node_name: &str,
+    binary_path: &str,
+) -> Result<u16, String> {
+    if !source.nodes.iter().any(|n| n.name == node_name) {
+        return Err(format!("订阅「{}」中未找到节点「{}」", source.name, node_name));
+    }
+
+    let key = format!("{}::{}", source.id, node_name);
+    if let Ok(mut map) = TUNNELS.lock() {
+        if let Some(existing) = map.get_mut(&key) {
+            if matches!(existing.child.try_wait(), Ok(None)) {
+                return Ok(existing.mixed_port);
+            }
+            let _ = fs::remove_dir_all(&existing.runtime_dir);
+            map.remove(&key);
+        }
+    }
+
+    let mixed_port = allocate_free_port()?;
+    let controller_port = allocate_free_port()?;
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    let cfg = build_normalized_mihomo_config(source, node_name, mixed_port, controller_port, &secret)?;
+
+    let runtime_dir = std::env::temp_dir().join(format!("hakimi-mihomo-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&runtime_dir).map_err(|e| format!("创建 Mihomo 运行目录失败: {e}"))?;
+    let cfg_path = runtime_dir.join("config.yaml");
+    fs::write(&cfg_path, cfg.as_bytes()).map_err(|e| format!("写入 Mihomo 配置失败: {e}"))?;
+
+    let mut cmd = Command::new(binary_path);
+    cmd.args([
+        "-d",
+        &runtime_dir.to_string_lossy(),
+        "-f",
+        &cfg_path.to_string_lossy(),
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 Mihomo 内核失败: {e}"))?;
+
+    // Wait for mixed_port TCP readiness (up to 6 seconds)
+    let mut ready = false;
+    for _ in 0..40 {
+        if let Ok(Some(status)) = child.try_wait() {
+            let _ = fs::remove_dir_all(&runtime_dir);
+            return Err(format!("Mihomo 进程提前退出 ({status})，请检查订阅配置"));
+        }
+        if tokio::net::TcpStream::connect(("127.0.0.1", mixed_port))
+            .await
+            .is_ok()
+        {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&runtime_dir);
+        return Err("等待 Mihomo 本地代理端口就绪超时".to_string());
+    }
+
+    if let Ok(mut map) = TUNNELS.lock() {
+        map.insert(
+            key,
+            RunningTunnel {
+                child,
+                mixed_port,
+                controller_port,
+                secret,
+                runtime_dir,
+            },
+        );
+    }
+
+    Ok(mixed_port)
+}
+
+pub async fn test_node_delay(
+    source: &MihomoProxySource,
+    node_name: &str,
+    binary_path: &str,
+) -> Result<i32, String> {
+    let _mixed = ensure_tunnel_for_node(source, node_name, binary_path).await?;
+    let key = format!("{}::{}", source.id, node_name);
+    let (ctrl_port, secret) = {
+        let map = TUNNELS.lock().map_err(|_| "隧道锁异常".to_string())?;
+        let t = map
+            .get(&key)
+            .ok_or_else(|| "Mihomo 隧道未运行".to_string())?;
+        (t.controller_port, t.secret.clone())
+    };
+
+    let encoded_name = url::form_urlencoded::byte_serialize(node_name.as_bytes()).collect::<String>();
+    let url = format!(
+        "http://127.0.0.1:{ctrl_port}/proxies/{encoded_name}/delay?timeout=5000&url=https://www.gstatic.com/generate_204"
+    );
+    let client = oauth::build_http_client(&ResolvedProxy::Direct, 8)?;
+    let resp = client
+        .get(&url)
+        .bearer_auth(&secret)
+        .send()
+        .await
+        .map_err(|e| format!("节点测速请求失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("节点超时或不可用 (HTTP {})", resp.status()));
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析测速结果失败: {e}"))?;
+    let delay = val
+        .get("delay")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "节点测速超时".to_string())?;
+    Ok(delay as i32)
+}
+
+pub fn stop_source(source_id: &str) {
+    let prefix = format!("{source_id}::");
+    if let Ok(mut map) = TUNNELS.lock() {
+        let keys: Vec<String> = map
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for k in keys {
+            if let Some(mut t) = map.remove(&k) {
+                let _ = t.child.kill();
+                let _ = t.child.wait();
+                let _ = fs::remove_dir_all(&t.runtime_dir);
+            }
+        }
+    }
+}
+
+pub fn shutdown_all_tunnels() {
+    if let Ok(mut map) = TUNNELS.lock() {
+        for (_, mut t) in map.drain() {
+            let _ = t.child.kill();
+            let _ = t.child.wait();
+            let _ = fs::remove_dir_all(&t.runtime_dir);
+        }
+    }
+}
+
+/// Resolves the live loopback proxy URL for an account (starting Mihomo tunnel + stable `LocalProxyRouter` port if needed).
+pub async fn resolve_live_proxy(
+    account: Option<&AntigravityAccount>,
+    settings: &AppSettings,
+    binary_path: Option<&str>,
+) -> Result<ResolvedProxy, String> {
+    let (route_key, cfg): (String, AccountProxyConfig) = match account {
+        Some(acc) => (format!("account:{}", acc.id), acc.proxy_config.clone()),
+        None => ("global".to_string(), AccountProxyConfig::default()),
+    };
+
+    match cfg.mode.as_str() {
+        "direct" => Ok(ResolvedProxy::Direct),
+        "custom" => {
+            if let Some(u) = cfg.custom_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Ok(ResolvedProxy::ProxyUrl(u.to_string()))
+            } else {
+                Ok(ResolvedProxy::FollowSystem)
+            }
+        }
+        "mihomoNode" => {
+            let sid = cfg
+                .mihomo_source_id
+                .as_deref()
+                .ok_or_else(|| "账号未选择代理订阅源".to_string())?;
+            let node = cfg
+                .mihomo_node_name
+                .as_deref()
+                .ok_or_else(|| "账号未选择代理节点".to_string())?;
+            resolve_mihomo_route(&route_key, sid, node, settings, binary_path).await
+        }
+        _ => {
+            // followGlobal
+            if let (Some(sid), Some(node)) = (
+                settings.global_mihomo_source_id.as_deref(),
+                settings.global_mihomo_node_name.as_deref(),
+            ) {
+                if !sid.is_empty() && !node.is_empty() {
+                    return resolve_mihomo_route(&route_key, sid, node, settings, binary_path).await;
+                }
+            }
+            if !settings.global_proxy_url.trim().is_empty() {
+                return Ok(ResolvedProxy::ProxyUrl(
+                    settings.global_proxy_url.trim().to_string(),
+                ));
+            }
+            Ok(ResolvedProxy::FollowSystem)
+        }
+    }
+}
+
+async fn resolve_mihomo_route(
+    route_key: &str,
+    source_id: &str,
+    node_name: &str,
+    settings: &AppSettings,
+    binary_path: Option<&str>,
+) -> Result<ResolvedProxy, String> {
+    let bin = binary_path
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "未安装 Mihomo 代理内核，请先在「代理」页一键下载内核".to_string())?;
+    let source = settings
+        .mihomo_sources
+        .iter()
+        .find(|s| s.id == source_id)
+        .ok_or_else(|| "未找到绑定的代理订阅源".to_string())?;
+
+    let mixed_port = ensure_tunnel_for_node(source, node_name, bin).await?;
+    let stable_port = proxy_router::ensure_route(
+        route_key,
+        RouteUpstream {
+            host: "127.0.0.1".to_string(),
+            port: mixed_port,
+            label: format!("{} · {}", source.name, node_name),
+        },
+    )
+    .await?;
+
+    Ok(ResolvedProxy::ProxyUrl(format!(
+        "http://127.0.0.1:{stable_port}"
+    )))
+}
+
+/// Checks real outbound exit IP, country/region, and latency directly through `proxy`.
+pub async fn check_exit_ip(proxy: &ResolvedProxy) -> Result<ProxyExitInfo, String> {
+    let client = oauth::build_http_client(proxy, 10)?;
+    let endpoints = [
+        "https://ipwho.is/",
+        "https://api.ip.sb/geoip",
+        "https://ipapi.co/json/",
+    ];
+    let mut last_err = "出口检测请求超时".to_string();
+
+    for ep in endpoints {
+        let start = std::time::Instant::now();
+        match client.get(ep).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let elapsed = start.elapsed().as_millis().max(1) as i32;
+                if let Ok(bytes) = resp.bytes().await {
+                    if let Some(info) = parse_exit_json(&bytes, elapsed) {
+                        return Ok(info);
+                    }
+                }
+            }
+            Ok(resp) => {
+                last_err = format!("HTTP {}", resp.status());
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+    }
+    Err(format!("出口 IP 检测失败：{last_err}"))
+}
+
+pub fn parse_exit_json(data: &[u8], latency_ms: i32) -> Option<ProxyExitInfo> {
+    let val: serde_json::Value = serde_json::from_slice(data).ok()?;
+    if val.get("success").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+    let ip = val.get("ip").and_then(|v| v.as_str())?.trim().to_string();
+    if ip.is_empty() {
+        return None;
+    }
+    let code = val
+        .get("country_code")
+        .or_else(|| val.get("countryCode"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
+    let raw_country = val
+        .get("country")
+        .or_else(|| val.get("country_name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(&code)
+        .trim()
+        .to_string();
+    let cn_country = zh_country_name(&code, &raw_country);
+    let city = val
+        .get("city")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let isp = val
+        .get("isp")
+        .or_else(|| val.get("organization"))
+        .or_else(|| val.get("org"))
+        .or_else(|| val.get("connection").and_then(|c| c.get("isp")))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let flag = flag_from_code(&code);
+    let restricted = matches!(
+        code.as_str(),
+        "CN" | "HK" | "MO" | "RU" | "BY" | "KP" | "IR" | "SY" | "CU"
+    );
+    let compact_badge = format!("{flag} {cn_country} · {ip} · {latency_ms}ms");
+
+    Some(ProxyExitInfo {
+        ip,
+        country_code: code,
+        country_name: cn_country,
+        flag_emoji: flag,
+        city,
+        isp,
+        latency_ms,
+        is_restricted_region: restricted,
+        compact_badge,
+    })
+}
+
+fn flag_from_code(code: &str) -> String {
+    let bytes = code.as_bytes();
+    if bytes.len() == 2 && bytes.iter().all(|b| b.is_ascii_uppercase()) {
+        let mut s = String::new();
+        for b in bytes {
+            if let Some(ch) = char::from_u32(0x1F1E6 + (*b - b'A') as u32) {
+                s.push(ch);
+            }
+        }
+        return s;
+    }
+    "🌐".to_string()
+}
+
+fn zh_country_name(code: &str, fallback: &str) -> String {
+    match code {
+        "US" => "美国",
+        "JP" => "日本",
+        "SG" => "新加坡",
+        "TW" => "台湾",
+        "HK" => "香港",
+        "MO" => "澳门",
+        "CN" => "中国大陆",
+        "GB" => "英国",
+        "DE" => "德国",
+        "KR" => "韩国",
+        "CA" => "加拿大",
+        "AU" => "澳大利亚",
+        "NL" => "荷兰",
+        "FR" => "法国",
+        _ => fallback,
+    }
+    .to_string()
+}
+
+pub fn candidate_replacement_nodes(
+    source: &MihomoProxySource,
+    failed_node: &str,
+    limit: usize,
+) -> Vec<MihomoNode> {
+    let leaf_map: HashMap<&str, &MihomoNode> = source
+        .leaf_nodes()
+        .into_iter()
+        .map(|n| (n.name.as_str(), n))
+        .collect();
+    let mut ordered: Vec<MihomoNode> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(failed_node.to_string());
+
+    for group in source.group_nodes() {
+        if group.members.iter().any(|m| m == failed_node) {
+            for member in &group.members {
+                if !seen.contains(member) {
+                    if let Some(leaf) = leaf_map.get(member.as_str()) {
+                        ordered.push((*leaf).clone());
+                        seen.insert(member.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    for leaf in source.leaf_nodes() {
+        if !seen.contains(&leaf.name) {
+            ordered.push(leaf.clone());
+            seen.insert(leaf.name.clone());
+        }
+    }
+
+    ordered.into_iter().take(limit.max(1)).collect()
+}
