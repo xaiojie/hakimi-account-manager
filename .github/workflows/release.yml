@@ -23,6 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Resolve version metadata
         id: meta
@@ -42,30 +43,36 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           VERSION="${{ steps.meta.outputs.version }}"
+          git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}" --force >/dev/null 2>&1 || true
           PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
-          TAG_BODY="$(git tag -l --format='%(contents)' "$TAG" | sed '/^[[:space:]]*$/d' || true)"
+          TAG_TYPE="$(git for-each-ref --format='%(objecttype)' "refs/tags/${TAG}" || true)"
+          TAG_BODY=""
+          if [[ "$TAG_TYPE" == "tag" ]]; then
+            TAG_BODY="$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}" | sed '/^[[:space:]]*$/d' || true)"
+          fi
 
           {
-            echo "### 哈基米账号管理助手 ${TAG} 更新说明"
+            echo "**哈基米账号管理助手 ${TAG} 更新内容**"
             echo ""
             if [[ -n "$TAG_BODY" ]]; then
               echo "$TAG_BODY"
-              echo ""
-            fi
-            echo "#### 本次变更记录"
-            if [[ -n "$PREV_TAG" ]]; then
-              git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s (\`%h\`)" || true
-              echo ""
-              echo ""
-              echo "**完整代码对比**：https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
             else
-              git log -n 10 --no-merges --pretty=format:"- %s (\`%h\`)" || true
-              echo ""
+              echo "**本次变更记录**"
+              if [[ -n "$PREV_TAG" ]]; then
+                git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s (\`%h\`)" || true
+              else
+                git log -n 10 --no-merges --pretty=format:"- %s (\`%h\`)" || true
+              fi
             fi
             echo ""
-            echo "#### 安装与升级"
-            echo "- 已安装用户可直接在应用内点击「检查更新」一键原地升级；"
-            echo "- 全新安装请下载下方 \`HakimiAccountManager-v${VERSION}-macos-arm64.dmg\`，打开后按箭头将应用拖入 \`Applications\` 文件夹。"
+            echo ""
+            echo "**安装与升级说明**"
+            echo "- 已安装用户可直接在应用内点击「检查更新」一键原地升级，所有本地数据 100% 保留；"
+            echo "- 全新安装请下载下方 \`HakimiAccountManager-v${VERSION}-macos-arm64.dmg\`，打开后按界面箭头将应用拖入 \`Applications\` 文件夹。"
+            if [[ -n "$PREV_TAG" ]]; then
+              echo ""
+              echo "完整代码对比：https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            fi
           } > release-notes.md
           cat release-notes.md
 
