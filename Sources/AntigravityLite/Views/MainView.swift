@@ -394,18 +394,33 @@ struct MainView: View {
                         .foregroundStyle(StudioTheme.inkPrimary)
                         .lineLimit(1)
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Label(proxyBadge, systemImage: "dot.radiowaves.left.and.right")
                             .font(.system(size: 11))
                             .foregroundStyle(StudioTheme.mint)
                             .lineLimit(1)
-                        if let port = viewModel.activeTunnelPort(for: account) {
-                            Text("127.0.0.1:\(port)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(StudioTheme.mint.opacity(0.14), in: Capsule())
-                                .foregroundStyle(StudioTheme.mint)
+                        if let stats = viewModel.activeRouteStats(for: account) {
+                            let desktopStatus = viewModel.runningDesktopProxyStatus
+                            let isBoundLive = desktopStatus?.activePort == stats.port
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                                    .frame(width: 5, height: 5)
+                                Text("127.0.0.1:\(stats.port)")
+                                if stats.totalConnections > 0 {
+                                    Text("· \(stats.totalConnections) 连接")
+                                }
+                            }
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background((isBoundLive ? StudioTheme.mint : StudioTheme.amber).opacity(0.14), in: Capsule())
+                            .foregroundStyle(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                            .help(
+                                isBoundLive
+                                    ? "Antigravity 与 language_server 已接管此本地路由入口（HTTP CONNECT: \(stats.httpConnectCount) / SOCKS5: \(stats.socks5Count)）"
+                                    : "本地路由入口就绪（点击「启动 Antigravity」即可注入代理）"
+                            )
                         }
                         Text("积分 \(account.quota?.creditsRemaining ?? 0)")
                             .font(.system(size: 11, design: .monospaced))

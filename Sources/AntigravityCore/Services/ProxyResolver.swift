@@ -49,12 +49,20 @@ public enum ProxyResolver {
         }
     }
 
-    /// Async live resolution: starts/reuses a local Mihomo mixed-port listener when bound to a Mihomo subscription node!
+    public static let globalRouteKey = "global"
+
+    public static func routeKey(for account: AntigravityAccount) -> String {
+        "account::\(account.id)"
+    }
+
+    /// Async live resolution: starts/reuses a stable `LocalProxyRouter` loopback port backed by
+    /// an authenticated Mihomo `mixed-port` tunnel (or direct upstream proxy).
     public static func resolveLive(
         account: AntigravityAccount,
         settings: AppSettings,
         mihomoBinaryPath: String?
     ) async throws -> ResolvedProxy {
+        let key = routeKey(for: account)
         switch account.proxyConfig.mode {
         case .direct:
             return .direct
@@ -69,30 +77,50 @@ public enum ProxyResolver {
                 let localURL = try await MihomoRuntimeService.shared.ensureLocalProxyURL(
                     source: source,
                     nodeName: nodeName,
-                    binaryPath: binary
+                    binaryPath: binary,
+                    routeKey: key
                 )
                 return .proxyURL(localURL)
             }
             // Fallback to global if referenced source was deleted
-            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath)
+            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath, routeKey: key)
 
         case .followGlobal:
-            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath)
+            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath, routeKey: key)
 
         case .custom:
             if let normalized = normalizeProxyURL(account.proxyConfig.customURL) {
+                if let upstream = ProxyRouterUpstream.fromProxyURL(normalized),
+                   let entryPort = try? LocalProxyRouter.shared.ensureEntry(
+                       routeKey: key,
+                       upstream: upstream,
+                       upstreamLabel: redactedDisplay(normalized)
+                   ) {
+                    return .proxyURL("http://127.0.0.1:\(entryPort)")
+                }
                 return .proxyURL(normalized)
             }
-            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath)
+            return try await resolveGlobalLive(settings: settings, mihomoBinaryPath: mihomoBinaryPath, routeKey: key)
 
         case .preset:
-            return resolve(account: account, settings: settings)
+            let resolved = resolve(account: account, settings: settings)
+            if case .proxyURL(let normalized) = resolved,
+               let upstream = ProxyRouterUpstream.fromProxyURL(normalized),
+               let entryPort = try? LocalProxyRouter.shared.ensureEntry(
+                   routeKey: key,
+                   upstream: upstream,
+                   upstreamLabel: redactedDisplay(normalized)
+               ) {
+                return .proxyURL("http://127.0.0.1:\(entryPort)")
+            }
+            return resolved
         }
     }
 
     public static func resolveGlobalLive(
         settings: AppSettings,
-        mihomoBinaryPath: String?
+        mihomoBinaryPath: String?,
+        routeKey: String = globalRouteKey
     ) async throws -> ResolvedProxy {
         if let sourceId = settings.globalMihomoSourceId,
            let nodeName = settings.globalMihomoNodeName,
@@ -103,11 +131,20 @@ public enum ProxyResolver {
             let localURL = try await MihomoRuntimeService.shared.ensureLocalProxyURL(
                 source: source,
                 nodeName: nodeName,
-                binaryPath: binary
+                binaryPath: binary,
+                routeKey: routeKey
             )
             return .proxyURL(localURL)
         }
         if let global = normalizeProxyURL(settings.globalProxyURL) {
+            if let upstream = ProxyRouterUpstream.fromProxyURL(global),
+               let entryPort = try? LocalProxyRouter.shared.ensureEntry(
+                   routeKey: routeKey,
+                   upstream: upstream,
+                   upstreamLabel: redactedDisplay(global)
+               ) {
+                return .proxyURL("http://127.0.0.1:\(entryPort)")
+            }
             return .proxyURL(global)
         }
         return .followSystem

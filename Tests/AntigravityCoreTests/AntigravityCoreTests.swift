@@ -226,6 +226,8 @@ final class AntigravityCoreTests: XCTestCase {
           enable: true
         dns:
           enable: true
+          fake-ip-filter:
+            - 'geosite:private'
           nameserver:
             - 1.1.1.1
         proxies:
@@ -233,6 +235,10 @@ final class AntigravityCoreTests: XCTestCase {
             type: vless
             server: 1.2.3.4
             port: 443
+        proxy-groups:
+          - name: "Auto"
+            type: url-test
+            proxies: ["US-01"]
         rules:
           - MATCH,PROXY
         """
@@ -241,14 +247,36 @@ final class AntigravityCoreTests: XCTestCase {
             isJSON: false,
             controllerPort: 45100,
             secret: "sec123",
-            nodeListeners: [(nodeName: "US-01", port: 45101)]
+            nodeListeners: [(nodeName: "US-01", port: 45101)],
+            targetNodeIsGroup: false,
+            authentication: (username: "u1", password: "p1")
         )
         let rendered = String(data: configData, encoding: .utf8) ?? ""
         XCTAssertTrue(rendered.contains("external-controller: \"127.0.0.1:45100\""))
-        XCTAssertTrue(rendered.contains("port: 45101"))
-        XCTAssertTrue(rendered.contains("proxy: \"US-01\""))
+        XCTAssertTrue(rendered.contains("mixed-port: 45101"))
+        XCTAssertTrue(rendered.contains("\"MATCH,AGY_EXIT\""))
+        XCTAssertTrue(rendered.contains("name: \"AGY_EXIT\""))
+        XCTAssertTrue(rendered.contains("proxies: [\"US-01\"]"))
+        XCTAssertTrue(rendered.contains("\"u1:p1\""))
         XCTAssertTrue(rendered.contains("server: 1.2.3.4"))
         XCTAssertFalse(rendered.contains("mixed-port: 7890"))
+        XCTAssertFalse(rendered.contains("geosite:private"))
+        XCTAssertFalse(rendered.contains("type: url-test"))
+
+        // Group target preserves existing proxy-groups and injects AGY_EXIT cleanly
+        let groupConfigData = try MihomoRuntimeService.buildRuntimeConfig(
+            rawConfigText: rawYAML,
+            isJSON: false,
+            controllerPort: 45102,
+            secret: "sec123",
+            nodeListeners: [(nodeName: "Auto", port: 45103)],
+            targetNodeIsGroup: true
+        )
+        let groupRendered = String(data: groupConfigData, encoding: .utf8) ?? ""
+        XCTAssertTrue(groupRendered.contains("mixed-port: 45103"))
+        XCTAssertTrue(groupRendered.contains("type: url-test"))
+        XCTAssertTrue(groupRendered.contains("name: \"AGY_EXIT\""))
+        XCTAssertTrue(groupRendered.contains("proxies: [\"Auto\"]"))
 
         let controllerResp: [String: Any] = [
             "proxies": [
@@ -276,5 +304,123 @@ final class AntigravityCoreTests: XCTestCase {
         let builtObj = try JSONSerialization.jsonObject(with: built) as? [String: Any]
         XCTAssertEqual(builtObj?["mixed-port"] as? Int, 45201)
         XCTAssertEqual(builtObj?["rules"] as? [String], ["MATCH,AGY_EXIT"])
+    }
+
+    func testLocalProxyRouterHTTPConnectAndSocks5Relay() throws {
+        // 1. Spin up a tiny loopback TCP echo server
+        let echoFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(echoFD, 0)
+        var one: Int32 = 1
+        setsockopt(echoFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        XCTAssertEqual(withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(echoFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }, 0)
+        XCTAssertEqual(Darwin.listen(echoFD, 8), 0)
+        var bound = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &bound) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.getsockname(echoFD, $0, &len) }
+        }
+        let echoPort = UInt16(bigEndian: bound.sin_port)
+        defer { Darwin.close(echoFD) }
+
+        DispatchQueue.global().async {
+            for _ in 0..<2 {
+                let cfd = Darwin.accept(echoFD, nil, nil)
+                if cfd < 0 { break }
+                var buf = [UInt8](repeating: 0, count: 1024)
+                let n = Darwin.recv(cfd, &buf, buf.count, 0)
+                if n > 0 {
+                    _ = Darwin.send(cfd, &buf, n, 0)
+                }
+                Darwin.close(cfd)
+            }
+        }
+
+        // 2. Start isolated LocalProxyRouter pointing to .directTarget
+        let router = LocalProxyRouter()
+        defer { router.shutdownAll() }
+        let routeKey = "test-route-\(UUID().uuidString)"
+        let routerPort = try router.ensureEntry(routeKey: routeKey, upstream: .directTarget, upstreamLabel: "echo")
+
+        func connectLoopback(_ port: UInt16) -> Int32 {
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            var a = sockaddr_in()
+            a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            a.sin_family = sa_family_t(AF_INET)
+            a.sin_port = port.bigEndian
+            a.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            let rc = withUnsafePointer(to: &a) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            XCTAssertEqual(rc, 0)
+            var tv = timeval(tv_sec: 3, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            return fd
+        }
+
+        // 3. Verify HTTP CONNECT ingress
+        let httpFD = connectLoopback(routerPort)
+        defer { Darwin.close(httpFD) }
+        let connectReq = Array("CONNECT 127.0.0.1:\(echoPort) HTTP/1.1\r\nHost: 127.0.0.1:\(echoPort)\r\n\r\n".utf8)
+        _ = Darwin.send(httpFD, connectReq, connectReq.count, 0)
+        var respBuf = [UInt8](repeating: 0, count: 256)
+        let r1 = Darwin.recv(httpFD, &respBuf, respBuf.count, 0)
+        XCTAssertTrue(String(bytes: respBuf[0..<max(0, r1)], encoding: .utf8)?.contains("200 Connection Established") == true)
+        let ping1 = Array("PING-HTTP".utf8)
+        _ = Darwin.send(httpFD, ping1, ping1.count, 0)
+        let e1 = Darwin.recv(httpFD, &respBuf, respBuf.count, 0)
+        XCTAssertEqual(String(bytes: respBuf[0..<max(0, e1)], encoding: .utf8), "PING-HTTP")
+
+        // 4. Verify SOCKS5 ingress on the exact same port
+        let socksFD = connectLoopback(routerPort)
+        defer { Darwin.close(socksFD) }
+        let greet: [UInt8] = [0x05, 0x01, 0x00]
+        _ = Darwin.send(socksFD, greet, greet.count, 0)
+        var sReply = [UInt8](repeating: 0, count: 2)
+        XCTAssertEqual(Darwin.recv(socksFD, &sReply, 2, 0), 2)
+        XCTAssertEqual(sReply, [0x05, 0x00])
+        let sReq: [UInt8] = [0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, UInt8(echoPort >> 8), UInt8(echoPort & 0xFF)]
+        _ = Darwin.send(socksFD, sReq, sReq.count, 0)
+        var sConnResp = [UInt8](repeating: 0, count: 10)
+        XCTAssertEqual(Darwin.recv(socksFD, &sConnResp, 10, 0), 10)
+        XCTAssertEqual(sConnResp[0], 0x05)
+        XCTAssertEqual(sConnResp[1], 0x00)
+        let ping2 = Array("PING-SOCKS5".utf8)
+        _ = Darwin.send(socksFD, ping2, ping2.count, 0)
+        let e2 = Darwin.recv(socksFD, &respBuf, respBuf.count, 0)
+        XCTAssertEqual(String(bytes: respBuf[0..<max(0, e2)], encoding: .utf8), "PING-SOCKS5")
+
+        // 5. Verify live telemetry counters
+        let stats = router.stats(for: routeKey)
+        XCTAssertEqual(stats?.port, routerPort)
+        XCTAssertEqual(stats?.httpConnectCount, 1)
+        XCTAssertEqual(stats?.socks5Count, 1)
+        XCTAssertEqual(stats?.totalConnections, 2)
+    }
+
+    func testSanitizedMacOSGUILaunchEnvStripsLeakVars() {
+        let dirty: [String: String] = [
+            "HOME": "/Users/jay",
+            "__CFBundleIdentifier": "com.jay.antigravity-lite",
+            "XPC_SERVICE_NAME": "application.com.jay.antigravity-lite",
+            "NODE_OPTIONS": "--openssl-legacy-provider",
+            "ELECTRON_RUN_AS_NODE": "1",
+            "HTTPS_PROXY": "http://127.0.0.1:54002",
+            "http_proxy": "socks5h://127.0.0.1:54002"
+        ]
+        let cleaned = AntigravityLauncherService.sanitizedMacOSGUILaunchEnvironment(base: dirty)
+        XCTAssertEqual(cleaned["HOME"], "/Users/jay")
+        XCTAssertNil(cleaned["__CFBundleIdentifier"])
+        XCTAssertNil(cleaned["XPC_SERVICE_NAME"])
+        XCTAssertNil(cleaned["NODE_OPTIONS"])
+        XCTAssertNil(cleaned["ELECTRON_RUN_AS_NODE"])
+        XCTAssertNil(cleaned["HTTPS_PROXY"])
+        XCTAssertNil(cleaned["http_proxy"])
     }
 }

@@ -11,10 +11,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.activate(ignoringOtherApps: true)
 
-        // Ensure even SIGTERM (`killall`) cleanly tears down all Mihomo child daemons
+        // Ensure even SIGTERM (`killall`) cleanly tears down router listeners and all Mihomo child daemons
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler {
+            LocalProxyRouter.shared.shutdownAll()
             MihomoRuntimeService.shared.shutdownAll()
             NSApp.terminate(nil)
         }
@@ -27,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        LocalProxyRouter.shared.shutdownAll()
         MihomoRuntimeService.shared.shutdownAll()
     }
 }

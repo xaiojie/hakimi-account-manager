@@ -22,7 +22,27 @@ public enum LauncherError: LocalizedError {
     }
 }
 
-/// Handles detection, POSIX process closing, and launching of Antigravity Desktop & Antigravity CLI (`agy`) on macOS.
+/// Read-only snapshot of the currently running Antigravity Desktop + `language_server` proxy state.
+public struct RunningAntigravityProxyStatus: Sendable, Equatable {
+    public let desktopPid: Int32?
+    public let languageServerPid: Int32?
+    public let desktopHTTPSProxy: String?
+    public let languageServerHTTPSProxy: String?
+    public let desktopProxyArg: String?
+
+    public var isRunning: Bool {
+        desktopPid != nil
+    }
+
+    public var activePort: UInt16? {
+        let candidate = languageServerHTTPSProxy ?? desktopHTTPSProxy
+        guard let candidate, let port = URLComponents(string: candidate)?.port else { return nil }
+        return UInt16(port)
+    }
+}
+
+/// Handles detection, POSIX process closing, and Cockpit-Tools-aligned detached `open --env -n -a`
+/// launching of Antigravity Desktop & Antigravity CLI (`agy`) on macOS.
 /// Explicitly excludes Antigravity IDE.
 public enum AntigravityLauncherService {
     // MARK: - Auto Detection
@@ -141,8 +161,8 @@ public enum AntigravityLauncherService {
         return (mainPids, serverPids, helperPids)
     }
 
-    /// Gracefully terminates Antigravity Desktop + embedded language_server hub + helpers,
-    /// and ALWAYS waits for macOS LaunchServices to finish unregistering the terminated app.
+    /// Gracefully terminates Antigravity Desktop + embedded `language_server` hub + helpers,
+    /// and waits for macOS LaunchServices to finish unregistering the terminated app.
     public static func closeRunningAntigravityDesktop(timeoutSeconds: Double = 8.0) {
         let initial = findAllAntigravityDesktopPIDs()
         let hadRunning = !(initial.mainPids.isEmpty && initial.serverPids.isEmpty && initial.helperPids.isEmpty)
@@ -152,12 +172,11 @@ public enum AntigravityLauncherService {
         for pid in initial.mainPids {
             kill(pid, SIGTERM)
         }
-        let gracefulDeadline = Date().addingTimeInterval(min(4.0, timeoutSeconds * 0.6))
+        let gracefulDeadline = Date().addingTimeInterval(min(4.5, timeoutSeconds * 0.6))
         while Date() < gracefulDeadline {
             let remaining = findAllAntigravityDesktopPIDs()
             if remaining.mainPids.isEmpty && remaining.serverPids.isEmpty && remaining.helperPids.isEmpty {
-                // Always give macOS LaunchServices time to unregister so `open --env` won't drop env vars
-                Thread.sleep(forTimeInterval: 0.55)
+                Thread.sleep(forTimeInterval: 0.45)
                 return
             }
             Thread.sleep(forTimeInterval: 0.15)
@@ -172,7 +191,7 @@ public enum AntigravityLauncherService {
         while Date() < secondDeadline {
             let remaining = findAllAntigravityDesktopPIDs()
             if remaining.mainPids.isEmpty && remaining.serverPids.isEmpty && remaining.helperPids.isEmpty {
-                Thread.sleep(forTimeInterval: 0.55)
+                Thread.sleep(forTimeInterval: 0.45)
                 return
             }
             Thread.sleep(forTimeInterval: 0.15)
@@ -183,9 +202,43 @@ public enum AntigravityLauncherService {
         for pid in stubborn.mainPids + stubborn.serverPids + stubborn.helperPids {
             kill(pid, SIGKILL)
         }
-        Thread.sleep(forTimeInterval: 0.65)
+        Thread.sleep(forTimeInterval: 0.55)
     }
 
+    // MARK: - Cockpit-Aligned Detached `open --env -n -a` Desktop Launch
+
+    /// Matches Cockpit Tools' `sanitize_macos_gui_launch_env` + strips inherited proxy variables.
+    public static func sanitizedMacOSGUILaunchEnvironment(
+        base: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        var env = base
+        let strippedKeys = [
+            "__CFBundleIdentifier",
+            "XPC_SERVICE_NAME",
+            "JETSKI_OAUTH_TOKEN",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "NODE_ENV",
+            "npm_config_prefix",
+            "npm_config_devdir",
+            "ELECTRON_RUN_AS_NODE",
+            "ELECTRON_NO_ASAR",
+            "ELECTRON_FORCE_WINDOW_MENU_BAR",
+            "ELECTRON_NO_ATTACH_CONSOLE",
+            "CODEX_HOME",
+            "CODEX_ELECTRON_USER_DATA_PATH",
+            "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"
+        ]
+        for key in strippedKeys {
+            env.removeValue(forKey: key)
+        }
+        return env
+    }
+
+    /// Launches Antigravity Desktop via detached `setsid` `/usr/bin/open --env ... -n -a <App> --args ...`,
+    /// matching Cockpit Tools' `spawn_open_app_with_antigravity_proxy` + `spawn_detached_unix`.
+    /// Never kills or respawns the freshly launched app as a direct child process.
     @discardableResult
     public static func launchDesktop(launchPath: String, proxy: ResolvedProxy) throws -> Int32? {
         let effectivePath = launchPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -198,17 +251,7 @@ public enum AntigravityLauncherService {
 
         let envPairs = ProxyResolver.desktopEnvironmentPairs(for: proxy)
         let electronArgs = ProxyResolver.desktopLaunchArgs(for: proxy)
-
-        // Build clean sanitized parent environment for `/usr/bin/open`
-        // (matching Cockpit Tools' `sanitize_macos_gui_launch_env` + stripping any inherited proxy vars)
-        var sanitizedOpenEnv = ProcessInfo.processInfo.environment
-        for key in [
-            "__CFBundleIdentifier", "XPC_SERVICE_NAME", "JETSKI_OAUTH_TOKEN",
-            "http_proxy", "https_proxy", "all_proxy", "no_proxy",
-            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"
-        ] {
-            sanitizedOpenEnv.removeValue(forKey: key)
-        }
+        let sanitizedOpenEnv = sanitizedMacOSGUILaunchEnvironment()
 
         var openArgs: [String] = []
         for (key, value) in envPairs {
@@ -228,101 +271,129 @@ public enum AntigravityLauncherService {
             openArgs.append(contentsOf: electronArgs)
         }
 
-        let result: CommandCaptureResult
-        do {
-            result = try ProcessRunner.run(
-                executable: "/usr/bin/open",
-                arguments: openArgs,
-                environment: sanitizedOpenEnv,
-                timeoutSeconds: 10.0
-            )
-        } catch {
-            throw LauncherError.launchFailed(error.localizedDescription)
-        }
+        try spawnDetachedSession(
+            executable: "/usr/bin/open",
+            arguments: openArgs,
+            environment: sanitizedOpenEnv
+        )
 
-        let stderrLower = result.stderrString.lowercased()
-        let openRejectedEnv = stderrLower.contains("already running") || stderrLower.contains("could not be set")
-
-        if openRejectedEnv {
-            try spawnDesktopDirectly(appRoot: appRoot, fallbackPath: effectivePath, envPairs: envPairs, electronArgs: electronArgs, baseEnv: sanitizedOpenEnv)
-        } else {
-            if result.timedOut {
-                throw LauncherError.launchFailed("调用 macOS open 启动 Antigravity 超时")
-            }
-            if result.exitCode != 0 {
-                let err = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw LauncherError.launchFailed(err.isEmpty ? "exit \(result.exitCode)" : err)
-            }
-        }
-
-        // Wait for Antigravity Desktop main PID to appear
-        var launchedPid: Int32?
+        // Wait briefly for Antigravity Desktop main PID to appear (read-only observation only)
         let deadline = Date().addingTimeInterval(5.0)
         while Date() < deadline {
             if let pid = findRunningAntigravityDesktopPIDs().mainPids.first {
-                launchedPid = pid
-                break
+                return pid
             }
             Thread.sleep(forTimeInterval: 0.15)
         }
-
-        // Post-launch verification: if a proxy URL was requested, confirm the launched process ACTUALLY
-        // received HTTPS_PROXY! If macOS `open --env` silently dropped it, restart cleanly via direct spawn.
-        if let pid = launchedPid, case .proxyURL(let expectedURL) = proxy,
-           let expectedPort = URLComponents(string: expectedURL)?.port {
-            let verified = verifyProcessHasProxyPort(pid: pid, expectedPort: expectedPort)
-            if !verified {
-                closeRunningAntigravityDesktop(timeoutSeconds: 6.0)
-                try spawnDesktopDirectly(appRoot: appRoot, fallbackPath: effectivePath, envPairs: envPairs, electronArgs: electronArgs, baseEnv: sanitizedOpenEnv)
-                let retryDeadline = Date().addingTimeInterval(5.0)
-                while Date() < retryDeadline {
-                    if let newPid = findRunningAntigravityDesktopPIDs().mainPids.first {
-                        launchedPid = newPid
-                        break
-                    }
-                    Thread.sleep(forTimeInterval: 0.15)
-                }
-            }
-        }
-
-        return launchedPid
+        return nil
     }
 
-    private static func spawnDesktopDirectly(
-        appRoot: String,
-        fallbackPath: String,
-        envPairs: [(String, String)],
-        electronArgs: [String],
-        baseEnv: [String: String]
+    /// Spawns a command in a brand-new session (`POSIX_SPAWN_SETSID`) with stdin/stdout/stderr
+    /// redirected to `/dev/null`, and reaps its exit status on a background thread (matching
+    /// Cockpit Tools' `spawn_detached_unix` + `background_child_pid`).
+    private static func spawnDetachedSession(
+        executable: String,
+        arguments: [String],
+        environment: [String: String]
     ) throws {
-        let innerExe = (appRoot as NSString).appendingPathComponent("Contents/MacOS/Antigravity")
-        let bin = FileManager.default.isExecutableFile(atPath: innerExe) ? innerExe : fallbackPath
-        let directProc = Process()
-        directProc.executableURL = URL(fileURLWithPath: bin)
-        directProc.arguments = electronArgs
-        var env = baseEnv
-        for (k, v) in envPairs {
-            env[k] = v
+        var fileActions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+
+        var attr: posix_spawnattr_t?
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        let flags = Int16(POSIX_SPAWN_SETSID)
+        posix_spawnattr_setflags(&attr, flags)
+
+        let argvStrings = [executable] + arguments
+        let envStrings = environment.map { "\($0.key)=\($0.value)" }
+
+        let cArgv = argvStrings.map { strdup($0) } + [nil]
+        let cEnvp = envStrings.map { strdup($0) } + [nil]
+        defer {
+            for ptr in cArgv { free(ptr) }
+            for ptr in cEnvp { free(ptr) }
         }
-        directProc.environment = env
-        directProc.standardInput = FileHandle.nullDevice
-        directProc.standardOutput = FileHandle.nullDevice
-        directProc.standardError = FileHandle.nullDevice
-        try directProc.run()
+
+        var childPid: pid_t = 0
+        let rc = posix_spawn(&childPid, executable, &fileActions, &attr, cArgv, cEnvp)
+        guard rc == 0 else {
+            let errMsg = String(cString: strerror(rc))
+            throw LauncherError.launchFailed("posix_spawn open 失败: \(errMsg) (\(rc))")
+        }
+
+        // Reap the short-lived `/usr/bin/open` process asynchronously so no zombie remains
+        DispatchQueue.global(qos: .utility).async {
+            var status: Int32 = 0
+            while Darwin.waitpid(childPid, &status, 0) < 0 && errno == EINTR {}
+        }
     }
 
-    private static func verifyProcessHasProxyPort(pid: Int32, expectedPort: Int) -> Bool {
+    // MARK: - Read-Only Live Proxy Diagnostics
+
+    /// Inspects the currently running Antigravity Desktop and `language_server` processes (read-only)
+    /// to verify what proxy environment variables and flags are actually active.
+    public static func inspectRunningAntigravityProxyStatus() -> RunningAntigravityProxyStatus {
+        let found = findRunningAntigravityDesktopPIDs()
+        let mainPid = found.mainPids.first
+        let lsPid = found.serverPids.first
+
+        var desktopHTTPS: String?
+        var desktopArg: String?
+        if let mainPid, let envLine = readProcessEnvLine(pid: mainPid) {
+            desktopHTTPS = extractEnvValue(named: "HTTPS_PROXY", from: envLine)
+                ?? extractEnvValue(named: "https_proxy", from: envLine)
+            desktopArg = extractArgValue(prefix: "--proxy-server=", from: envLine)
+        }
+
+        var lsHTTPS: String?
+        if let lsPid, let envLine = readProcessEnvLine(pid: lsPid) {
+            lsHTTPS = extractEnvValue(named: "HTTPS_PROXY", from: envLine)
+                ?? extractEnvValue(named: "https_proxy", from: envLine)
+        }
+
+        return RunningAntigravityProxyStatus(
+            desktopPid: mainPid,
+            languageServerPid: lsPid,
+            desktopHTTPSProxy: desktopHTTPS,
+            languageServerHTTPSProxy: lsHTTPS,
+            desktopProxyArg: desktopArg
+        )
+    }
+
+    private static func readProcessEnvLine(pid: Int32) -> String? {
         guard let res = try? ProcessRunner.run(
             executable: "/bin/ps",
             arguments: ["-Eww", "-p", "\(pid)"],
-            timeoutSeconds: 3.0
+            timeoutSeconds: 2.5
         ), !res.timedOut, res.exitCode == 0 else {
-            return true // don't fail-loop if ps cannot inspect
+            return nil
         }
-        let text = res.stdoutString
-        // Strictly verify HTTPS_PROXY env var (not just --proxy-server argv) so `language_server` is guaranteed to use it
-        return text.contains("HTTPS_PROXY=http://127.0.0.1:\(expectedPort)")
-            || text.contains("https_proxy=http://127.0.0.1:\(expectedPort)")
+        return res.stdoutString
+    }
+
+    private static func extractEnvValue(named key: String, from text: String) -> String? {
+        let tokenPrefix = "\(key)="
+        for token in text.split(whereSeparator: { $0.isWhitespace }) {
+            if token.hasPrefix(tokenPrefix) {
+                let val = String(token.dropFirst(tokenPrefix.count))
+                return val.isEmpty ? nil : val
+            }
+        }
+        return nil
+    }
+
+    private static func extractArgValue(prefix: String, from text: String) -> String? {
+        for token in text.split(whereSeparator: { $0.isWhitespace }) {
+            if token.hasPrefix(prefix) {
+                return String(token.dropFirst(prefix.count))
+            }
+        }
+        return nil
     }
 
     // MARK: - CLI (`agy`) Command & Terminal Launch

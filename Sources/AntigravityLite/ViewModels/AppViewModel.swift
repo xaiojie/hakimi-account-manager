@@ -57,6 +57,7 @@ public final class AppViewModel {
     public var isSwitching: Bool = false
     public var switchError: String?
     public var liveTunnelVersion: Int = 0
+    public var runningDesktopProxyStatus: RunningAntigravityProxyStatus?
     public var toast: ToastMessage?
 
     // Modal Presentation State
@@ -77,6 +78,7 @@ public final class AppViewModel {
     private let oauthService = GoogleOAuthService()
     private var toastTask: Task<Void, Never>?
     private var autoRefreshTask: Task<Void, Never>?
+    private var telemetryTask: Task<Void, Never>?
 
     public init(store: AccountStore = AccountStore()) {
         self.store = store
@@ -176,6 +178,24 @@ public final class AppViewModel {
         }
         scheduleAutoRefreshIfNeeded()
         prewarmActiveTunnelIfNeeded()
+        startTelemetryMonitor()
+    }
+
+    private func startTelemetryMonitor() {
+        telemetryTask?.cancel()
+        telemetryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let status = await Task.detached(priority: .utility) {
+                    AntigravityLauncherService.inspectRunningAntigravityProxyStatus()
+                }.value
+                await MainActor.run {
+                    guard let self else { return }
+                    self.runningDesktopProxyStatus = status
+                    self.liveTunnelVersion &+= 1
+                }
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
     }
 
     public func prewarmActiveTunnelIfNeeded() {
@@ -187,22 +207,16 @@ public final class AppViewModel {
         }
     }
 
-    public func activeTunnelPort(for account: AntigravityAccount) -> UInt16? {
+    public func activeRouteStats(for account: AntigravityAccount) -> ProxyRouteStats? {
         _ = liveTunnelVersion
-        let sourceId: UUID?
-        let nodeName: String?
-        switch account.proxyConfig.mode {
-        case .mihomoNode:
-            sourceId = account.proxyConfig.mihomoSourceId
-            nodeName = account.proxyConfig.mihomoNodeName
-        case .followGlobal:
-            sourceId = settings.globalMihomoSourceId
-            nodeName = settings.globalMihomoNodeName
-        default:
-            return nil
+        if let stats = LocalProxyRouter.shared.stats(for: ProxyResolver.routeKey(for: account)) {
+            return stats
         }
-        guard let sourceId, let nodeName else { return nil }
-        return MihomoRuntimeService.shared.activeTunnelPort(sourceId: sourceId, nodeName: nodeName)
+        return LocalProxyRouter.shared.stats(for: ProxyResolver.globalRouteKey)
+    }
+
+    public func activeTunnelPort(for account: AntigravityAccount) -> UInt16? {
+        activeRouteStats(for: account)?.port
     }
 
     public func refreshSystemActiveEmail() {
@@ -368,6 +382,7 @@ public final class AppViewModel {
                 settings.mihomoSources[idx] = refreshed
                 MihomoRuntimeService.shared.stopSource(source.id)
                 persist()
+                hotRebindActiveRoutesIfNeeded()
             }
             showToast("已更新订阅「\(refreshed.name)」（\(refreshed.leafNodes.count) 个节点）")
         } catch {
@@ -458,6 +473,7 @@ public final class AppViewModel {
         settings.globalMihomoSourceId = sourceId
         settings.globalMihomoNodeName = nodeName
         persist()
+        hotRebindActiveRoutesIfNeeded()
         if let sourceId, let nodeName,
            let src = settings.mihomoSources.first(where: { $0.id == sourceId }) {
             showToast("已将全局默认代理设为：\(src.name) · \(nodeName)")
@@ -473,7 +489,25 @@ public final class AppViewModel {
             proxyConfig: .mihomo(sourceId: sourceId, nodeName: nodeName)
         )
         persist()
+        hotRebindActiveRoutesIfNeeded()
         showToast("已将节点「\(nodeName)」分配给 \(count) 个账号")
+    }
+
+    /// Hot-rebinds any already-listening `LocalProxyRouter` routes when node/subscription changes
+    /// so running Antigravity windows seamlessly continue using their existing loopback port.
+    private func hotRebindActiveRoutesIfNeeded() {
+        let listeningKeys = Set(LocalProxyRouter.shared.allStats().map(\.routeKey))
+        guard !listeningKeys.isEmpty else { return }
+        let snapshotAccounts = accounts
+        Task {
+            for account in snapshotAccounts where listeningKeys.contains(ProxyResolver.routeKey(for: account)) {
+                _ = try? await resolveLiveProxy(for: account)
+            }
+            if listeningKeys.contains(ProxyResolver.globalRouteKey) {
+                _ = try? await resolveLiveProxy(for: nil)
+            }
+            self.liveTunnelVersion &+= 1
+        }
     }
 
     // MARK: - Selection & Batch Operations
@@ -756,6 +790,20 @@ public final class AppViewModel {
             }
             let actionLabel = launchAfterSwitch ? "已切换并启动 \(client.title)" : "已切换账号（\(client.title)）"
             showToast("\(actionLabel)：\(workingAccount.email)\(portHint)")
+
+            // Refresh read-only proxy telemetry shortly after launching Desktop
+            if launchAfterSwitch && client == .desktop {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(1.5))
+                    let status = await Task.detached(priority: .utility) {
+                        AntigravityLauncherService.inspectRunningAntigravityProxyStatus()
+                    }.value
+                    await MainActor.run {
+                        self?.runningDesktopProxyStatus = status
+                        self?.liveTunnelVersion &+= 1
+                    }
+                }
+            }
         } catch {
             switchError = error.localizedDescription
             showToast(error.localizedDescription, isError: true)
