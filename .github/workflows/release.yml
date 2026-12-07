@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve version metadata
         id: meta
@@ -34,6 +36,38 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Resolved tag=${TAG}, version=${VERSION}"
+
+      - name: Generate Chinese Release Notes
+        id: notes
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
+          TAG_BODY="$(git tag -l --format='%(contents)' "$TAG" | sed '/^[[:space:]]*$/d' || true)"
+
+          {
+            echo "### 哈基米账号管理助手 ${TAG} 更新说明"
+            echo ""
+            if [[ -n "$TAG_BODY" ]]; then
+              echo "$TAG_BODY"
+              echo ""
+            fi
+            echo "#### 本次变更记录"
+            if [[ -n "$PREV_TAG" ]]; then
+              git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s (\`%h\`)" || true
+              echo ""
+              echo ""
+              echo "**完整代码对比**：https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            else
+              git log -n 10 --no-merges --pretty=format:"- %s (\`%h\`)" || true
+              echo ""
+            fi
+            echo ""
+            echo "#### 安装与升级"
+            echo "- 已安装用户可直接在应用内点击「检查更新」一键原地升级；"
+            echo "- 全新安装请下载下方 \`HakimiAccountManager-v${VERSION}-macos-arm64.dmg\`，打开后按箭头将应用拖入 \`Applications\` 文件夹。"
+          } > release-notes.md
+          cat release-notes.md
 
       - name: Run Swift unit tests
         run: swift test
@@ -53,6 +87,7 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           VERSION="${{ steps.meta.outputs.version }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file release-notes.md
             gh release upload "$TAG" \
               "dist/release/HakimiAccountManager-v${VERSION}-macos-arm64.dmg" \
               "dist/release/HakimiAccountManager-v${VERSION}-macos-arm64.zip" \
@@ -64,5 +99,5 @@ jobs:
               "dist/release/HakimiAccountManager-v${VERSION}-macos-arm64.zip" \
               "dist/release/SHA256SUMS.txt" \
               --title "${TAG} — 哈基米账号管理助手" \
-              --generate-notes
+              --notes-file release-notes.md
           fi

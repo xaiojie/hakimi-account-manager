@@ -349,11 +349,14 @@ public enum AppUpdateService {
         STAGE_ROOT=\(shQuote(stageRoot.path))
         BACKUP="${TARGET}.bak.${OLD_PID}"
 
-        # Wait up to 15s for the current process to shut down gracefully
+        # Wait up to 4s for the old process to exit gracefully, then ensure termination so no duplicate Dock icon remains
         i=0
         while kill -0 "$OLD_PID" 2>/dev/null; do
           i=$((i + 1))
-          if [ "$i" -ge 75 ]; then
+          if [ "$i" -eq 20 ]; then
+            kill -TERM "$OLD_PID" 2>/dev/null || true
+          elif [ "$i" -ge 40 ]; then
+            kill -KILL "$OLD_PID" 2>/dev/null || true
             break
           fi
           sleep 0.2
@@ -372,13 +375,13 @@ public enum AppUpdateService {
         if mv "$STAGED" "$TARGET"; then
           rm -rf "$BACKUP" 2>/dev/null || true
           /usr/bin/xattr -cr "$TARGET" 2>/dev/null || true
-          /usr/bin/open -n "$TARGET" 2>/dev/null || true
+          /usr/bin/open "$TARGET" 2>/dev/null || true
         else
           # Roll back immediately so the user never loses the app
           if [ -e "$BACKUP" ]; then
             mv "$BACKUP" "$TARGET" 2>/dev/null || true
           fi
-          /usr/bin/open -n "$TARGET" 2>/dev/null || true
+          /usr/bin/open "$TARGET" 2>/dev/null || true
         fi
 
         rm -rf "$STAGE_ROOT" 2>/dev/null || true

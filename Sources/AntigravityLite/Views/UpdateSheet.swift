@@ -66,7 +66,7 @@ struct UpdateSheet: View {
                         .foregroundStyle(StudioTheme.inkSecondary)
 
                     ScrollView {
-                        Text(release.notes.isEmpty ? "此版本包含功能优化与问题修复。" : release.notes)
+                        formattedReleaseNotes(release.notes)
                             .font(.system(size: 12.5))
                             .foregroundStyle(StudioTheme.inkPrimary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -163,5 +163,22 @@ struct UpdateSheet: View {
         .padding(22)
         .frame(width: 540)
         .background(StudioTheme.surface)
+    }
+
+    @ViewBuilder
+    private func formattedReleaseNotes(_ raw: String) -> some View {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            Text("此版本包含功能优化与问题修复。")
+        } else if let attributed = try? AttributedString(
+            markdown: trimmed,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            Text(attributed)
+                .lineSpacing(4)
+        } else {
+            Text(trimmed)
+                .lineSpacing(4)
+        }
     }
 }

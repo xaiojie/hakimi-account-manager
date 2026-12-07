@@ -1407,11 +1407,20 @@ public final class AppViewModel {
                 targetAppURL: targetAppURL
             )
 
-            // Gracefully tear down router & Mihomo children so the new version immediately rebinds the same loopback port
+            // Dismiss modal sheet first (an open SwiftUI sheet blocks NSApp.terminate on macOS),
+            // cleanly shut down local proxy & Mihomo daemons, then guarantee process exit.
+            showUpdateSheet = false
             LocalProxyRouter.shared.shutdownAll()
             MihomoRuntimeService.shared.shutdownAll()
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(150))
+            for window in NSApp.windows {
+                window.orderOut(nil)
+            }
             NSApp.terminate(nil)
+            // Guaranteed exit fallback in case AppKit defers termination
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                exit(0)
+            }
         } catch {
             isInstallingUpdate = false
             updateError = error.localizedDescription
