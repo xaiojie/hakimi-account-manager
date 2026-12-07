@@ -422,5 +422,10 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertNil(cleaned["ELECTRON_RUN_AS_NODE"])
         XCTAssertNil(cleaned["HTTPS_PROXY"])
         XCTAssertNil(cleaned["http_proxy"])
+
+        let launchArgs = AntigravityLauncherService.desktopLaunchArguments(for: .proxyURL("http://127.0.0.1:46253"))
+        XCTAssertTrue(launchArgs.contains("--remote-debugging-address=127.0.0.1"))
+        XCTAssertTrue(launchArgs.contains("--remote-debugging-port=0"))
+        XCTAssertTrue(launchArgs.contains("--proxy-server=socks5://127.0.0.1:46253"))
     }
 }

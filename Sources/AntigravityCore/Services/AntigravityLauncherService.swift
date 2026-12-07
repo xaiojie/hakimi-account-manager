@@ -250,7 +250,7 @@ public enum AntigravityLauncherService {
         }
 
         let envPairs = ProxyResolver.desktopEnvironmentPairs(for: proxy)
-        let electronArgs = ProxyResolver.desktopLaunchArgs(for: proxy)
+        let electronArgs = desktopLaunchArguments(for: proxy)
         let sanitizedOpenEnv = sanitizedMacOSGUILaunchEnvironment()
 
         var openArgs: [String] = []
@@ -292,8 +292,8 @@ public enum AntigravityLauncherService {
             }
             Thread.sleep(forTimeInterval: 0.15)
         }
-        // Log read-only snapshot 1.5s later so we have exact ground truth of desktop + language_server proxy env
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+        // Log read-only snapshot 1.8s later so we have exact ground truth of desktop + language_server proxy env
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.8) {
             let status = inspectRunningAntigravityProxyStatus()
             DiagnosticLog.info(
                 "Launcher",
@@ -301,6 +301,19 @@ public enum AntigravityLauncherService {
             )
         }
         return foundPid
+    }
+
+    /// Builds Electron CLI args for Antigravity Desktop, always including loopback-only
+    /// `--remote-debugging-address=127.0.0.1 --remote-debugging-port=0` (matching Cockpit Tools)
+    /// so CDP-based theme/plugin watchers (e.g. Obsidian Prism) recognize the debug-enabled launch
+    /// and never kill & relaunch Antigravity without proxy environment variables.
+    public static func desktopLaunchArguments(for proxy: ResolvedProxy) -> [String] {
+        var args = [
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0"
+        ]
+        args.append(contentsOf: ProxyResolver.desktopLaunchArgs(for: proxy))
+        return args
     }
 
     /// Spawns a command in a brand-new session (`POSIX_SPAWN_SETSID`) with stdin/stdout/stderr
