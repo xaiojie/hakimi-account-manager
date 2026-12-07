@@ -480,6 +480,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var backgroundImagePath: String
     public var backgroundOpacity: Double
     public var cardOpacity: Double
+    public var skippedUpdateVersion: String
 
     public init(
         desktopLaunchPath: String = "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
@@ -496,7 +497,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoRefreshMinutes: Int = 0,
         backgroundImagePath: String = "",
         backgroundOpacity: Double = 0.42,
-        cardOpacity: Double = 0.86
+        cardOpacity: Double = 0.86,
+        skippedUpdateVersion: String = ""
     ) {
         self.desktopLaunchPath = desktopLaunchPath
         self.cliLaunchPath = cliLaunchPath
@@ -513,6 +515,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.backgroundImagePath = backgroundImagePath
         self.backgroundOpacity = backgroundOpacity
         self.cardOpacity = cardOpacity
+        self.skippedUpdateVersion = skippedUpdateVersion
     }
 
     // Resilient decoding so existing v1 state.json migrates seamlessly
@@ -533,6 +536,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         backgroundImagePath = try c.decodeIfPresent(String.self, forKey: .backgroundImagePath) ?? ""
         backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.42
         cardOpacity = try c.decodeIfPresent(Double.self, forKey: .cardOpacity) ?? 0.86
+        skippedUpdateVersion = try c.decodeIfPresent(String.self, forKey: .skippedUpdateVersion) ?? ""
     }
 }
 

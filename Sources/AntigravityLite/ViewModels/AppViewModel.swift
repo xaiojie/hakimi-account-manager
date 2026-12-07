@@ -1346,7 +1346,9 @@ public final class AppViewModel {
             switch result {
             case .updateAvailable(_, let release):
                 availableUpdate = release
-                if !silent {
+                let isSkipped = AppUpdateService.compareVersions(settings.skippedUpdateVersion, release.version) == .orderedSame
+                let hasAnyOtherModalOpen = switchSheetAccount != nil || editSheetAccount != nil || showOAuthSheet || showBatchProxySheet || showAddMihomoProxySheet || showSettingsSheet || showAddTwoFactorSheet || editingTwoFactorEntry != nil || showInstallPluginSheet
+                if !silent || (!isSkipped && !hasAnyOtherModalOpen) {
                     showUpdateSheet = true
                 }
             case .upToDate(_, let latest):
@@ -1361,6 +1363,14 @@ public final class AppViewModel {
                 showToast(error.localizedDescription, isError: true)
             }
         }
+    }
+
+    public func skipAvailableUpdateVersion() {
+        guard let release = availableUpdate else { return }
+        settings.skippedUpdateVersion = release.version
+        persist()
+        showUpdateSheet = false
+        showToast("已跳过 v\(release.version) 自动弹窗（仍可在顶栏或设置中手动升级）")
     }
 
     public func downloadAndInstallUpdate() async {

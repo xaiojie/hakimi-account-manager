@@ -121,10 +121,18 @@ struct UpdateSheet: View {
 
                 HStack(spacing: 8) {
                     if let url = URL(string: release.htmlURL) {
-                        StudioSecondaryButton(title: "在 GitHub 查看", systemImage: "arrow.up.right.square", isDisabled: viewModel.isInstallingUpdate) {
+                        StudioSecondaryButton(title: "GitHub 详情", systemImage: "arrow.up.right.square", isDisabled: viewModel.isInstallingUpdate, compact: true) {
                             NSWorkspace.shared.open(url)
                         }
                     }
+
+                    Button("跳过此版本") {
+                        viewModel.skipAvailableUpdateVersion()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(StudioTheme.inkMuted)
+                    .disabled(viewModel.isInstallingUpdate)
 
                     Spacer()
 
