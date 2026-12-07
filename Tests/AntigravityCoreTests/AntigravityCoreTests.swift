@@ -428,4 +428,56 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertTrue(launchArgs.contains("--remote-debugging-port=0"))
         XCTAssertTrue(launchArgs.contains("--proxy-server=socks5://127.0.0.1:46253"))
     }
+
+    func testGoogleAvatarJWTExtractionAndURLNormalization() {
+        let header = Data(#"{"alg":"RS256"}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let payloadJSON = #"{"email":"user@gmail.com","picture":"https://lh3.googleusercontent.com/a/ACg8ocTest=s96-c"}"#
+        let payload = Data(payloadJSON.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let jwt = "\(header).\(payload).sig"
+
+        let extracted = GoogleAvatarService.extractPictureFromJWT(jwt)
+        XCTAssertEqual(extracted, "https://lh3.googleusercontent.com/a/ACg8ocTest=s96-c")
+        XCTAssertEqual(
+            GoogleAvatarService.normalizedAvatarURL(extracted!),
+            "https://lh3.googleusercontent.com/a/ACg8ocTest=s160-c"
+        )
+        XCTAssertNil(GoogleAvatarService.extractPictureFromJWT("invalid.jwt"))
+    }
+
+    func testBackwardCompatibleCardOpacityAndAvatarURLDecoding() throws {
+        // Legacy v1 AppSettings JSON without `cardOpacity`
+        let legacySettingsJSON = #"{"desktopLaunchPath":"/Applications/Antigravity.app","backgroundOpacity":0.55}"#
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data(legacySettingsJSON.utf8))
+        XCTAssertEqual(settings.backgroundOpacity, 0.55, accuracy: 0.001)
+        XCTAssertEqual(settings.cardOpacity, 0.86, accuracy: 0.001)
+
+        // Legacy AntigravityAccount JSON without `avatarURL`
+        let legacyAccountJSON = """
+        {
+          "id": "acc_1",
+          "email": "test@gmail.com",
+          "tags": [],
+          "token": {
+            "accessToken": "at",
+            "refreshToken": "rt",
+            "expiresIn": 3600,
+            "expiryTimestamp": 1999999999,
+            "tokenType": "Bearer"
+          },
+          "proxyConfig": { "mode": "followGlobal" },
+          "disabled": false,
+          "createdAt": 1700000000,
+          "lastUsedAt": 1700000000
+        }
+        """
+        let acc = try JSONDecoder().decode(AntigravityAccount.self, from: Data(legacyAccountJSON.utf8))
+        XCTAssertEqual(acc.email, "test@gmail.com")
+        XCTAssertNil(acc.avatarURL)
+    }
 }

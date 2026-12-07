@@ -66,12 +66,21 @@ struct AntigravityLiteApp: App {
                 .preferredColorScheme(.dark)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "bolt.horizontal.circle.fill")
-                if let current = viewModel.currentAccount {
-                    Text(current.email.split(separator: "@").first.map(String.init) ?? "AGY")
+                Image(systemName: "bolt.circle.fill")
+                if let shortTitle = compactMenuBarLabel {
+                    Text(shortTitle)
                 }
             }
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private var compactMenuBarLabel: String? {
+        guard let current = viewModel.currentAccount else { return "AGY" }
+        if let note = current.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            return note.count > 8 ? "\(note.prefix(7))…" : note
+        }
+        let prefix = current.email.split(separator: "@").first.map(String.init) ?? "AGY"
+        return prefix.count > 8 ? "\(prefix.prefix(7))…" : prefix
     }
 }

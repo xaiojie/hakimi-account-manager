@@ -169,7 +169,7 @@ struct MihomoProxyManagerView: View {
             }
         }
         .padding(16)
-        .background(StudioTheme.surface.opacity(0.95), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(StudioTheme.surface.opacity(viewModel.settings.cardOpacity), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(StudioTheme.hairline))
     }
 
@@ -205,7 +205,7 @@ struct MihomoProxyManagerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(StudioTheme.surface.opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+        .background(StudioTheme.surface.opacity(viewModel.settings.cardOpacity), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(StudioTheme.hairline))
     }
 
@@ -285,7 +285,7 @@ struct MihomoProxyManagerView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 40)
-                .background(StudioTheme.surface.opacity(0.92), in: RoundedRectangle(cornerRadius: 12))
+                .background(StudioTheme.surface.opacity(viewModel.settings.cardOpacity), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(StudioTheme.hairline))
             } else {
                 ForEach(filteredSources) { source in
@@ -419,10 +419,10 @@ struct MihomoProxyManagerView: View {
                     }
                 }
                 .padding(14)
-                .background(StudioTheme.surfaceWell)
+                .background(StudioTheme.surfaceWell.opacity(max(0.28, viewModel.settings.cardOpacity * 0.78)))
             }
         }
-        .background(StudioTheme.surface.opacity(0.95), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(StudioTheme.surface.opacity(viewModel.settings.cardOpacity), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(StudioTheme.hairline))
     }
 

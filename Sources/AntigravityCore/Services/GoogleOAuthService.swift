@@ -11,6 +11,7 @@ public struct OAuthSessionInfo: Sendable {
 public struct OAuthResult: Sendable {
     public let email: String
     public let name: String?
+    public let picture: String?
     public let token: TokenInfo
 }
 
@@ -222,7 +223,9 @@ public final class GoogleOAuthService: @unchecked Sendable {
             idToken: tokenResponse.id_token,
             grantedScopes: tokenResponse.scope
         )
-        return OAuthResult(email: userInfo.email, name: userInfo.name, token: token)
+        let picture = userInfo.picture?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? GoogleAvatarService.extractPictureFromJWT(tokenResponse.id_token)
+        return OAuthResult(email: userInfo.email, name: userInfo.name, picture: picture, token: token)
     }
 
     public func refreshAccessToken(for account: AntigravityAccount, proxy: ResolvedProxy) async throws -> TokenInfo {
@@ -259,6 +262,11 @@ public final class GoogleOAuthService: @unchecked Sendable {
             ("grant_type", "authorization_code")
         ]
         return try await postForm(urlString: Self.tokenEndpoint, params: bodyParams, proxy: proxy)
+    }
+
+    public func fetchUserProfile(accessToken: String, proxy: ResolvedProxy) async throws -> (name: String?, picture: String?) {
+        let info = try await fetchUserInfo(accessToken: accessToken, proxy: proxy)
+        return (info.name, info.picture?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
     }
 
     private func fetchUserInfo(accessToken: String, proxy: ResolvedProxy) async throws -> GoogleUserInfo {
@@ -429,6 +437,13 @@ private struct GoogleTokenResponse: Decodable {
 private struct GoogleUserInfo: Decodable {
     let email: String
     let name: String?
+    let picture: String?
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
+    }
 }
 
 private final class OnceFlag: @unchecked Sendable {

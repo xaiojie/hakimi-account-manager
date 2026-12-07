@@ -58,6 +58,7 @@ public final class AppViewModel {
     public var switchError: String?
     public var liveTunnelVersion: Int = 0
     public var runningDesktopProxyStatus: RunningAntigravityProxyStatus?
+    public var avatarImages: [String: NSImage] = [:]
     public var toast: ToastMessage?
 
     // Modal Presentation State
@@ -79,6 +80,7 @@ public final class AppViewModel {
     private var toastTask: Task<Void, Never>?
     private var autoRefreshTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
+    private var fetchingAvatarIds: Set<String> = []
 
     public init(store: AccountStore = AccountStore()) {
         self.store = store
@@ -173,12 +175,152 @@ public final class AppViewModel {
 
         refreshSystemActiveEmail()
         refreshMihomoStatus()
+        loadCachedAvatars()
         if settingsChanged {
             persist()
         }
         scheduleAutoRefreshIfNeeded()
         prewarmActiveTunnelIfNeeded()
         startTelemetryMonitor()
+    }
+
+    private func loadCachedAvatars() {
+        var loaded: [String: NSImage] = [:]
+        for account in accounts {
+            if let fileURL = GoogleAvatarService.existingCachedAvatarURL(for: account.id),
+               let image = NSImage(contentsOf: fileURL) {
+                loaded[account.id] = image
+            }
+        }
+        self.avatarImages = loaded
+    }
+
+    public func avatarImage(for account: AntigravityAccount) -> NSImage? {
+        avatarImages[account.id]
+    }
+
+    public func syncMissingAvatars(force: Bool = false) async {
+        let targets = accounts.filter { account in
+            force || avatarImages[account.id] == nil
+        }
+        guard !targets.isEmpty else { return }
+
+        let maxConcurrency = 3
+        await withTaskGroup(of: Void.self) { group in
+            var iterator = targets.makeIterator()
+            for _ in 0..<min(maxConcurrency, targets.count) {
+                if let next = iterator.next() {
+                    group.addTask { [weak self] in
+                        await self?.fetchAvatarIfNeeded(for: next, force: force)
+                    }
+                }
+            }
+            while await group.next() != nil {
+                if let next = iterator.next() {
+                    group.addTask { [weak self] in
+                        await self?.fetchAvatarIfNeeded(for: next, force: force)
+                    }
+                }
+            }
+        }
+    }
+
+    public func fetchAvatarIfNeeded(for account: AntigravityAccount, force: Bool = false) async {
+        guard force || avatarImages[account.id] == nil else { return }
+        guard !fetchingAvatarIds.contains(account.id) else { return }
+        fetchingAvatarIds.insert(account.id)
+        defer { fetchingAvatarIds.remove(account.id) }
+
+        let proxy = (try? await resolveLiveProxy(for: account)) ?? .followSystem
+
+        // 1. Try existing saved URL or id_token JWT picture claim first (zero extra API call)
+        var pictureURL = account.avatarURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if pictureURL?.isEmpty ?? true {
+            pictureURL = GoogleAvatarService.extractPictureFromJWT(account.token.idToken)
+        }
+
+        var workingAccount = account
+        var stateDirty = false
+
+        // 2. If still missing (or forced refresh), call Google OAuth2 userinfo endpoint
+        if force || (pictureURL?.isEmpty ?? true) {
+            var accessToken = workingAccount.token.accessToken
+            var didRefreshToken = false
+
+            if workingAccount.token.isExpiredOrExpiringSoon,
+               !workingAccount.token.refreshToken.isEmpty {
+                if let renewed = try? await oauthService.refreshAccessToken(for: workingAccount, proxy: proxy) {
+                    workingAccount.token = renewed
+                    accessToken = renewed.accessToken
+                    didRefreshToken = true
+                    if let idx = accounts.firstIndex(where: { $0.id == workingAccount.id }) {
+                        accounts[idx].token = renewed
+                        stateDirty = true
+                    }
+                    if pictureURL?.isEmpty ?? true {
+                        pictureURL = GoogleAvatarService.extractPictureFromJWT(renewed.idToken)
+                    }
+                }
+            }
+
+            if (force || (pictureURL?.isEmpty ?? true)), !accessToken.isEmpty {
+                var profile = try? await oauthService.fetchUserProfile(accessToken: accessToken, proxy: proxy)
+                // If accessToken returned 401 even though local expiry timestamp looked valid, refresh once & retry
+                if profile == nil, !didRefreshToken, !workingAccount.token.refreshToken.isEmpty {
+                    if let renewed = try? await oauthService.refreshAccessToken(for: workingAccount, proxy: proxy) {
+                        workingAccount.token = renewed
+                        accessToken = renewed.accessToken
+                        if let idx = accounts.firstIndex(where: { $0.id == workingAccount.id }) {
+                            accounts[idx].token = renewed
+                            stateDirty = true
+                        }
+                        if pictureURL?.isEmpty ?? true {
+                            pictureURL = GoogleAvatarService.extractPictureFromJWT(renewed.idToken)
+                        }
+                        if force || (pictureURL?.isEmpty ?? true) {
+                            profile = try? await oauthService.fetchUserProfile(accessToken: accessToken, proxy: proxy)
+                        }
+                    }
+                }
+
+                if let profile {
+                    if let pic = profile.picture, !pic.isEmpty {
+                        pictureURL = pic
+                    }
+                    if let name = profile.name, !name.isEmpty,
+                       let idx = accounts.firstIndex(where: { $0.id == workingAccount.id }),
+                       accounts[idx].name?.isEmpty ?? true {
+                        accounts[idx].name = name
+                        stateDirty = true
+                    }
+                }
+            }
+        }
+
+        guard let finalURL = pictureURL, !finalURL.isEmpty else {
+            if stateDirty { persist() }
+            return
+        }
+
+        if let idx = accounts.firstIndex(where: { $0.id == workingAccount.id }),
+           accounts[idx].avatarURL != finalURL {
+            accounts[idx].avatarURL = finalURL
+            stateDirty = true
+        }
+        if stateDirty { persist() }
+
+        do {
+            let localURL = try await GoogleAvatarService.downloadAndCacheAvatar(
+                urlString: finalURL,
+                accountId: workingAccount.id,
+                proxy: proxy
+            )
+            if let image = NSImage(contentsOf: localURL) {
+                avatarImages[workingAccount.id] = image
+            }
+        } catch {
+            DiagnosticLog.warn("avatar", "download failed for \(workingAccount.email): \(error.localizedDescription)")
+        }
     }
 
     private func startTelemetryMonitor() {
@@ -199,11 +341,14 @@ public final class AppViewModel {
     }
 
     public func prewarmActiveTunnelIfNeeded() {
-        guard mihomoStatus.isInstalled else { return }
         let targetAccount = currentAccount
+        let hasMihomo = mihomoStatus.isInstalled
         Task {
-            _ = try? await resolveLiveProxy(for: targetAccount)
-            self.liveTunnelVersion &+= 1
+            if hasMihomo {
+                _ = try? await resolveLiveProxy(for: targetAccount)
+                self.liveTunnelVersion &+= 1
+            }
+            await self.syncMissingAvatars()
         }
     }
 
@@ -578,6 +723,7 @@ public final class AppViewModel {
             refreshSystemActiveEmail()
             persist()
             showToast("从 Cockpit Tools 导入成功：新增 \(added) 个，更新 \(updated) 个账号")
+            Task { await self.syncMissingAvatars() }
         } catch {
             showToast(error.localizedDescription, isError: true)
         }
@@ -661,6 +807,7 @@ public final class AppViewModel {
            let idx = accounts.firstIndex(where: { $0.id == target.id }) {
             accounts[idx].token = result.token
             if let name = result.name, !name.isEmpty { accounts[idx].name = name }
+            if let pic = result.picture, !pic.isEmpty { accounts[idx].avatarURL = pic }
             accounts[idx].disabled = false
             accounts[idx].disabledReason = nil
             accounts[idx].quotaError = nil
@@ -672,6 +819,7 @@ public final class AppViewModel {
         }) {
             accounts[idx].token = result.token
             if let name = result.name, !name.isEmpty { accounts[idx].name = name }
+            if let pic = result.picture, !pic.isEmpty { accounts[idx].avatarURL = pic }
             accounts[idx].disabled = false
             accounts[idx].disabledReason = nil
             accounts[idx].quotaError = nil
@@ -682,6 +830,7 @@ public final class AppViewModel {
             let newAccount = AntigravityAccount(
                 email: result.email,
                 name: result.name,
+                avatarURL: result.picture,
                 token: result.token,
                 createdAt: now,
                 lastUsedAt: now
@@ -698,7 +847,10 @@ public final class AppViewModel {
         showOAuthSheet = false
 
         if let acc = accounts.first(where: { $0.id == targetAccountId }) {
-            Task { await refreshQuota(for: acc) }
+            Task {
+                await refreshQuota(for: acc)
+                await fetchAvatarIfNeeded(for: acc, force: true)
+            }
         }
     }
 
@@ -831,6 +983,10 @@ public final class AppViewModel {
                 }
             }
             persist()
+            if avatarImages[account.id] == nil,
+               let latest = accounts.first(where: { $0.id == account.id }) {
+                Task { await self.fetchAvatarIfNeeded(for: latest) }
+            }
         } catch {
             if let idx = accounts.firstIndex(where: { $0.id == account.id }) {
                 accounts[idx].quotaError = error.localizedDescription
@@ -888,6 +1044,8 @@ public final class AppViewModel {
     public func deleteAccount(_ account: AntigravityAccount) {
         accounts.removeAll { $0.id == account.id }
         selectedAccountIds.remove(account.id)
+        avatarImages.removeValue(forKey: account.id)
+        GoogleAvatarService.deleteCachedAvatar(for: account.id)
         if currentAccountId == account.id { currentAccountId = nil }
         persist()
         showToast("已删除账号：\(account.email)")
@@ -898,6 +1056,18 @@ public final class AppViewModel {
         persist()
         refreshMihomoStatus()
         scheduleAutoRefreshIfNeeded()
+    }
+
+    public func setAppearanceOpacity(backgroundOpacity: Double? = nil, cardOpacity: Double? = nil, persistNow: Bool = true) {
+        if let backgroundOpacity {
+            settings.backgroundOpacity = max(0.05, min(1.0, backgroundOpacity))
+        }
+        if let cardOpacity {
+            settings.cardOpacity = max(0.20, min(1.0, cardOpacity))
+        }
+        if persistNow {
+            persist()
+        }
     }
 
     private func scheduleAutoRefreshIfNeeded() {

@@ -45,10 +45,14 @@ struct SwitchLaunchSheet: View {
             ) { dismiss() }
 
             // Target Account Banner
-            HStack(spacing: 8) {
-                Text("目标账号")
-                    .font(.caption)
-                    .foregroundStyle(StudioTheme.inkMuted)
+            HStack(spacing: 10) {
+                AccountAvatarView(
+                    email: account.email,
+                    notes: account.notes,
+                    image: viewModel.avatarImage(for: account),
+                    size: 28,
+                    cornerRadius: 8
+                )
                 Text(account.email)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(StudioTheme.inkPrimary)

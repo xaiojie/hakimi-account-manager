@@ -16,6 +16,15 @@ struct MainView: View {
     @State private var quickFilter: AccountQuickFilter = .all
     @State private var cachedBgImage: NSImage?
     @State private var cachedBgPath: String = ""
+    @State private var showAppearancePopover: Bool = false
+
+    private var cardAlpha: Double {
+        max(0.25, min(1.0, viewModel.settings.cardOpacity))
+    }
+
+    private var hasCustomBackground: Bool {
+        cachedBgImage != nil
+    }
 
     private let twoColumns = [
         GridItem(.flexible(minimum: 420), spacing: 14),
@@ -101,7 +110,7 @@ struct MainView: View {
                 Image(nsImage: bg)
                     .resizable()
                     .scaledToFill()
-                    .opacity(max(0.05, min(0.65, viewModel.settings.backgroundOpacity)))
+                    .opacity(max(0.05, min(1.0, viewModel.settings.backgroundOpacity)))
             }
         }
         .ignoresSafeArea()
@@ -116,35 +125,62 @@ struct MainView: View {
         cachedBgImage = path.isEmpty ? nil : NSImage(contentsOfFile: path)
     }
 
-    // MARK: - Top Floating Command Header (No Left Sidebar — Spacious Studio Layout)
+    // MARK: - Top Floating Command Header (Refined Translucent Studio Titlebar)
 
     private var topFloatingCommandBar: some View {
-        HStack(spacing: 14) {
-            // Brand wordmark cleanly aligned right next to macOS traffic lights
-            HStack(spacing: 9) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(StudioTheme.solarGradient)
-                        .frame(width: 26, height: 26)
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 12.5, weight: .black))
-                        .foregroundStyle(.black.opacity(0.88))
+        let headerBgTop = StudioTheme.canvas.opacity(hasCustomBackground ? max(0.32, cardAlpha * 0.84) : 0.94)
+        let headerBgBottom = StudioTheme.surface.opacity(hasCustomBackground ? max(0.26, cardAlpha * 0.72) : 0.90)
+        let wellOpacity = hasCustomBackground ? max(0.35, cardAlpha * 0.85) : 1.0
+
+        return HStack(spacing: 12) {
+            // Left: Brand emblem + live tunnel status pill aligned cleanly beside traffic lights
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(StudioTheme.solarGradient)
+                            .frame(width: 26, height: 26)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(Color.white.opacity(0.28), lineWidth: 0.7)
+                            )
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 12.5, weight: .black))
+                            .foregroundStyle(.black.opacity(0.9))
+                    }
+
+                    VStack(alignment: .leading, spacing: 0.5) {
+                        HStack(spacing: 5) {
+                            Text("Antigravity")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(StudioTheme.inkPrimary)
+                            Text("LITE")
+                                .font(.system(size: 8.5, weight: .black, design: .monospaced))
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1.5)
+                                .background(StudioTheme.solar.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                                .foregroundStyle(StudioTheme.solar)
+                        }
+                        if let current = viewModel.currentAccount,
+                           let stats = viewModel.activeRouteStats(for: current) {
+                            let isBoundLive = viewModel.runningDesktopProxyStatus?.activePort == stats.port
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                                    .frame(width: 5, height: 5)
+                                Text("代理 :\(String(stats.port))")
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                            }
+                        }
+                    }
                 }
-                Text("Antigravity")
-                    .font(.system(size: 14.5, weight: .bold))
-                    .foregroundStyle(StudioTheme.inkPrimary)
-                Text("LITE")
-                    .font(.system(size: 9.5, weight: .black, design: .monospaced))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(StudioTheme.solar.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
-                    .foregroundStyle(StudioTheme.solar)
             }
-            .padding(.leading, 72) // clean clearance for traffic lights
+            .padding(.leading, 70) // clean clearance for macOS traffic lights
 
-            Spacer()
+            Spacer(minLength: 10)
 
-            // Center Floating Capsule Navigation Switcher
+            // Center: Floating Glass-Bordered Segmented Switcher
             HStack(spacing: 4) {
                 capsuleTab(
                     section: .accounts,
@@ -159,14 +195,14 @@ struct MainView: View {
                     badge: viewModel.mihomoStatus.isInstalled ? "\(viewModel.settings.mihomoSources.count)" : "未装"
                 )
             }
-            .padding(3)
-            .background(StudioTheme.surfaceWell, in: Capsule())
-            .overlay(Capsule().stroke(StudioTheme.hairline, lineWidth: 1))
+            .padding(3.5)
+            .background(StudioTheme.surfaceWell.opacity(wellOpacity), in: Capsule())
+            .overlay(Capsule().stroke(StudioTheme.hairlineStrong.opacity(0.85), lineWidth: 1))
 
-            Spacer()
+            Spacer(minLength: 10)
 
-            // Right Compact Actions
-            HStack(spacing: 8) {
+            // Right: Contextual Actions + Quick Transparency Control + Settings
+            HStack(spacing: 7) {
                 if viewModel.activeSection == .accounts {
                     if viewModel.hasCockpitImportAvailable {
                         StudioIconButton(
@@ -190,7 +226,7 @@ struct MainView: View {
                             Image(systemName: "plus")
                                 .font(.system(size: 11.5, weight: .bold))
                             Text("添加账号")
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6.5)
@@ -211,8 +247,8 @@ struct MainView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6.5)
-                            .background(StudioTheme.surfaceElevated, in: Capsule())
-                            .overlay(Capsule().stroke(StudioTheme.hairline))
+                            .background(StudioTheme.surfaceElevated.opacity(wellOpacity), in: Capsule())
+                            .overlay(Capsule().stroke(StudioTheme.hairlineStrong))
                             .foregroundStyle(StudioTheme.inkPrimary)
                         }
                         .buttonStyle(.plain)
@@ -226,7 +262,7 @@ struct MainView: View {
                             Image(systemName: "plus")
                                 .font(.system(size: 11.5, weight: .bold))
                             Text("添加订阅")
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6.5)
@@ -237,15 +273,123 @@ struct MainView: View {
                     .disabled(!viewModel.mihomoStatus.isInstalled)
                 }
 
+                // Quick Appearance / Transparency Popover Button
+                StudioIconButton(
+                    systemName: "circle.lefthalf.filled",
+                    tooltip: "快捷调节壁纸与卡片透明度"
+                ) {
+                    showAppearancePopover.toggle()
+                }
+                .popover(isPresented: $showAppearancePopover, arrowEdge: .bottom) {
+                    quickAppearancePopover
+                        .preferredColorScheme(.dark)
+                }
+
                 StudioIconButton(
                     systemName: "gearshape",
-                    tooltip: "设置启动路径与壁纸"
+                    tooltip: "应用设置（启动路径、壁纸与代理）"
                 ) { viewModel.showSettingsSheet = true }
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
-        .background(StudioTheme.surface.opacity(0.94))
+        .background(
+            LinearGradient(
+                colors: [headerBgTop, headerBgBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+    }
+
+    private var quickAppearancePopover: some View {
+        let bgBinding = Binding<Double>(
+            get: { viewModel.settings.backgroundOpacity },
+            set: { viewModel.setAppearanceOpacity(backgroundOpacity: $0, persistNow: false) }
+        )
+        let cardBinding = Binding<Double>(
+            get: { viewModel.settings.cardOpacity },
+            set: { viewModel.setAppearanceOpacity(cardOpacity: $0, persistNow: false) }
+        )
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(StudioTheme.solar)
+                Text("外观与透明度")
+                    .font(.system(size: 13, weight: .bold))
+                Spacer()
+                Button("换壁纸") {
+                    showAppearancePopover = false
+                    viewModel.showSettingsSheet = true
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(StudioTheme.solar)
+            }
+
+            if !viewModel.settings.backgroundImagePath.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("背景壁纸不透明度")
+                            .font(.caption)
+                            .foregroundStyle(StudioTheme.inkSecondary)
+                        Spacer()
+                        Text("\(Int(round(viewModel.settings.backgroundOpacity * 100)))%")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(StudioTheme.amber)
+                    }
+                    Slider(value: bgBinding, in: 0.05...1.00, step: 0.01) { editing in
+                        if !editing { viewModel.persist() }
+                    }
+                    .tint(StudioTheme.solar)
+                }
+            } else {
+                Text("当前未设置背景图片，可在「设置」中选择自定义壁纸。")
+                    .font(.caption)
+                    .foregroundStyle(StudioTheme.inkMuted)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("卡片与顶栏不透明度")
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                    Spacer()
+                    Text("\(Int(round(viewModel.settings.cardOpacity * 100)))%")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(StudioTheme.mint)
+                }
+                Slider(value: cardBinding, in: 0.25...1.00, step: 0.01) { editing in
+                    if !editing { viewModel.persist() }
+                }
+                .tint(StudioTheme.mint)
+            }
+
+            HStack(spacing: 6) {
+                opacityPresetButton(title: "通透", bg: 0.78, card: 0.56)
+                opacityPresetButton(title: "均衡", bg: 0.55, card: 0.78)
+                opacityPresetButton(title: "深邃", bg: 0.32, card: 0.94)
+            }
+        }
+        .padding(14)
+        .frame(width: 268)
+        .background(StudioTheme.surface)
+    }
+
+    private func opacityPresetButton(title: String, bg: Double, card: Double) -> some View {
+        Button {
+            viewModel.setAppearanceOpacity(backgroundOpacity: bg, cardOpacity: card, persistNow: true)
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(StudioTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(StudioTheme.hairlineStrong))
+                .foregroundStyle(StudioTheme.inkPrimary)
+        }
+        .buttonStyle(.plain)
     }
 
     private func capsuleTab(section: MainSection, title: String, icon: String, badge: String) -> some View {
@@ -351,17 +495,15 @@ struct MainView: View {
         return HStack(spacing: 18) {
             // Active Identity
             HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(StudioTheme.avatarColor(for: account.email).opacity(0.20))
-                        .frame(width: 44, height: 44)
-                    Circle()
-                        .stroke(StudioTheme.mint, lineWidth: 2)
-                        .frame(width: 44, height: 44)
-                    Text(StudioTheme.monogram(for: account.email, notes: account.notes))
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(StudioTheme.avatarColor(for: account.email))
-                }
+                AccountAvatarView(
+                    email: account.email,
+                    notes: account.notes,
+                    image: viewModel.avatarImage(for: account),
+                    size: 46,
+                    cornerRadius: nil,
+                    ringColor: StudioTheme.mint,
+                    ringWidth: 2.0
+                )
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -406,7 +548,7 @@ struct MainView: View {
                                 Circle()
                                     .fill(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
                                     .frame(width: 5, height: 5)
-                                Text("127.0.0.1:\(stats.port)")
+                                Text("127.0.0.1:\(String(stats.port))")
                                 if stats.totalConnections > 0 {
                                     Text("· \(stats.totalConnections) 连接")
                                 }
@@ -494,7 +636,7 @@ struct MainView: View {
                     }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5.5)
-                    .background(StudioTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8))
+                    .background(StudioTheme.surfaceElevated.opacity(max(0.45, cardAlpha)), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong))
                     .foregroundStyle(StudioTheme.inkPrimary)
                 }
@@ -504,7 +646,7 @@ struct MainView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
-        .background(StudioTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(
@@ -560,7 +702,7 @@ struct MainView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 8))
+            .background(StudioTheme.surfaceWell.opacity(max(0.45, cardAlpha)), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
             .frame(maxWidth: 250)
 
@@ -613,7 +755,7 @@ struct MainView: View {
                 .foregroundStyle(StudioTheme.inkSecondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
-                .background(StudioTheme.surface, in: RoundedRectangle(cornerRadius: 7))
+                .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
             }
             .menuStyle(.borderlessButton)
@@ -632,7 +774,7 @@ struct MainView: View {
                 .foregroundStyle(StudioTheme.inkSecondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
-                .background(StudioTheme.surface, in: RoundedRectangle(cornerRadius: 7))
+                .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
             }
             .menuStyle(.borderlessButton)
@@ -644,7 +786,7 @@ struct MainView: View {
                 layoutPillButton(icon: "rectangle.grid.2x2", mode: .grid, tip: "双列环形卡片视图")
             }
             .padding(2)
-            .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 8))
+            .background(StudioTheme.surfaceWell.opacity(max(0.45, cardAlpha)), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
         }
     }
@@ -667,6 +809,8 @@ struct MainView: View {
     private func makeCard(account: AntigravityAccount, compact: Bool) -> some View {
         AccountCardView(
             account: account,
+            avatarImage: viewModel.avatarImage(for: account),
+            cardOpacity: cardAlpha,
             isCurrent: viewModel.isCurrent(account),
             isSelected: viewModel.selectedAccountIds.contains(account.id),
             isRefreshing: viewModel.refreshingAccountIds.contains(account.id),

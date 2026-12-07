@@ -7,113 +7,339 @@ struct MenuBarView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                HStack(spacing: 7) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(StudioTheme.solarGradient)
-                            .frame(width: 20, height: 20)
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 10, weight: .black))
-                            .foregroundStyle(.black.opacity(0.9))
-                    }
-                    Text("Antigravity Lite")
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundStyle(StudioTheme.inkPrimary)
-                }
-                Spacer()
-                StudioIconButton(
-                    systemName: "arrow.clockwise",
-                    tooltip: "刷新全部配额",
-                    isLoading: viewModel.isRefreshingAll,
-                    size: 24
-                ) {
-                    Task { await viewModel.refreshAllQuotas() }
-                }
+        VStack(alignment: .leading, spacing: 12) {
+            headerSection
+
+            if let current = viewModel.currentAccount {
+                activeAccountCard(current)
             }
+
+            accountListSection
 
             Divider().overlay(StudioTheme.hairline)
 
-            if viewModel.accounts.isEmpty {
-                Text("暂无账号，打开主窗口导入或登录。")
-                    .font(.caption)
-                    .foregroundStyle(StudioTheme.inkSecondary)
-                    .padding(.vertical, 8)
-            } else {
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(viewModel.accounts) { account in
-                            menuAccountRow(account)
-                        }
-                    }
-                }
-                .frame(maxHeight: 280)
-            }
-
-            Divider().overlay(StudioTheme.hairline)
-
-            HStack {
-                StudioPrimaryButton(title: "打开主窗口", compact: true) {
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
-                }
-
-                Spacer()
-
-                Button("退出") {
-                    MihomoRuntimeService.shared.shutdownAll()
-                    NSApp.terminate(nil)
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(StudioTheme.inkMuted)
-            }
+            footerSection
         }
-        .padding(12)
-        .frame(width: 324)
-        .background(StudioTheme.surface)
+        .padding(14)
+        .frame(width: 372)
+        .background(StudioTheme.canvas)
+        .foregroundStyle(StudioTheme.inkPrimary)
     }
 
-    private func menuAccountRow(_ account: AntigravityAccount) -> some View {
-        let isCurrent = viewModel.isCurrent(account)
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(isCurrent ? StudioTheme.mint : StudioTheme.inkMuted.opacity(0.4))
-                .frame(width: 7, height: 7)
+    // MARK: - Top Brand & Live Tunnel Strip
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(account.email)
-                    .font(.caption.weight(isCurrent ? .bold : .medium))
-                    .foregroundStyle(StudioTheme.inkPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let groups = account.quota?.groups, !groups.isEmpty {
-                    HStack(spacing: 8) {
-                        ForEach(groups.prefix(2)) { g in
-                            if let first = g.buckets.first {
-                                Text("\(g.name) \(first.percentage)%")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(StudioTheme.inkSecondary)
-                            }
+    private var headerSection: some View {
+        HStack(spacing: 9) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(StudioTheme.solarGradient)
+                    .frame(width: 26, height: 26)
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 12.5, weight: .black))
+                    .foregroundStyle(.black.opacity(0.9))
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text("Antigravity")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(StudioTheme.inkPrimary)
+                    Text("LITE")
+                        .font(.system(size: 8.5, weight: .black, design: .monospaced))
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(StudioTheme.solar.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                        .foregroundStyle(StudioTheme.solar)
+                }
+
+                if let current = viewModel.currentAccount,
+                   let stats = viewModel.activeRouteStats(for: current) {
+                    let isBoundLive = viewModel.runningDesktopProxyStatus?.activePort == stats.port
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                            .frame(width: 5.5, height: 5.5)
+                        Text("127.0.0.1:\(String(stats.port))")
+                        if stats.totalConnections > 0 {
+                            Text("· \(stats.totalConnections) 连接")
                         }
                     }
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isBoundLive ? StudioTheme.mint : StudioTheme.amber)
+                } else {
+                    Text("代理待机 · 共 \(viewModel.accounts.count) 个账号")
+                        .font(.system(size: 10))
+                        .foregroundStyle(StudioTheme.inkMuted)
                 }
             }
 
             Spacer()
 
-            StudioSecondaryButton(title: "切号", isDisabled: viewModel.isSwitching, compact: true) {
-                Task {
-                    await viewModel.performSwitch(
-                        account: account,
-                        client: viewModel.settings.defaultClient,
-                        launchAfterSwitch: false
-                    )
+            StudioIconButton(
+                systemName: "arrow.clockwise",
+                tooltip: "刷新全部配额",
+                isLoading: viewModel.isRefreshingAll,
+                size: 28
+            ) {
+                Task { await viewModel.refreshAllQuotas() }
+            }
+        }
+    }
+
+    // MARK: - Active Account Hero Card
+
+    private func activeAccountCard(_ account: AntigravityAccount) -> some View {
+        let proxyBadge = ProxyResolver.displayBadge(for: account, settings: viewModel.settings)
+        let quotaPills = extractQuotaPills(from: account)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                AccountAvatarView(
+                    email: account.email,
+                    notes: account.notes,
+                    image: viewModel.avatarImage(for: account),
+                    size: 38,
+                    cornerRadius: nil,
+                    ringColor: StudioTheme.mint,
+                    ringWidth: 1.8
+                )
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 5) {
+                        Text("当前账号")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(StudioTheme.mint.opacity(0.18), in: Capsule())
+                            .foregroundStyle(StudioTheme.mint)
+
+                        if let tier = account.effectiveTier {
+                            let tc = StudioTheme.tierColors(for: tier)
+                            Text(tier)
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(tc.bg, in: Capsule())
+                                .foregroundStyle(tc.fg)
+                        }
+
+                        if let notes = account.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+                            Text(notes)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(StudioTheme.inkSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Text(account.email)
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(StudioTheme.inkPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Label(proxyBadge, systemImage: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 10))
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            if !quotaPills.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(quotaPills) { pill in
+                        VStack(spacing: 2) {
+                            Text("\(pill.percentage)%")
+                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(StudioTheme.quotaColor(for: pill.percentage))
+                            Text(pill.shortLabel)
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .foregroundStyle(StudioTheme.inkMuted)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(StudioTheme.hairline, lineWidth: 0.8)
+                        )
+                    }
                 }
             }
 
-            StudioPrimaryButton(title: "启动", isDisabled: viewModel.isSwitching, compact: true) {
+            HStack(spacing: 8) {
+                Button {
+                    Task {
+                        await viewModel.performSwitch(
+                            account: account,
+                            client: .desktop,
+                            launchAfterSwitch: true
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if viewModel.isSwitching {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 9.5))
+                        }
+                        Text("启动 Antigravity")
+                            .font(.system(size: 11.5, weight: .bold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(StudioTheme.solarGradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .foregroundStyle(.black.opacity(0.9))
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isSwitching)
+
+                Button {
+                    Task {
+                        await viewModel.performSwitch(
+                            account: account,
+                            client: .cli,
+                            launchAfterSwitch: true
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 10))
+                        Text("打开 agy CLI")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(StudioTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(StudioTheme.hairlineStrong, lineWidth: 1)
+                    )
+                    .foregroundStyle(StudioTheme.inkPrimary)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isSwitching)
+            }
+        }
+        .padding(11)
+        .background(StudioTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [StudioTheme.solar.opacity(0.50), StudioTheme.mint.opacity(0.35), StudioTheme.hairline],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    // MARK: - Account List (Fixed Non-Collapsing Layout inside MenuBarExtra)
+
+    private var accountListSection: some View {
+        let orderedAccounts = viewModel.filteredAccounts
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("快速切换账号")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(StudioTheme.inkSecondary)
+                Spacer()
+                Text("\(orderedAccounts.count) 个账号")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(StudioTheme.inkMuted)
+            }
+
+            if orderedAccounts.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "person.crop.circle.badge.plus")
+                        .foregroundStyle(StudioTheme.inkMuted)
+                    Text("暂无账号，请打开主窗口导入或 OAuth 登录")
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(StudioTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(StudioTheme.hairline))
+            } else if orderedAccounts.count <= 5 {
+                // Direct VStack avoids macOS MenuBarExtra(.window) collapsing ScrollView to 0 height
+                VStack(spacing: 6) {
+                    ForEach(orderedAccounts) { account in
+                        menuBarAccountRow(account)
+                    }
+                }
+            } else {
+                // Explicit non-zero concrete height prevents MenuBarExtra ScrollView collapse
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 6) {
+                        ForEach(orderedAccounts) { account in
+                            menuBarAccountRow(account)
+                        }
+                    }
+                    .padding(.trailing, 2)
+                }
+                .frame(height: 276)
+            }
+        }
+    }
+
+    private func menuBarAccountRow(_ account: AntigravityAccount) -> some View {
+        let active = viewModel.isCurrent(account)
+        let lowest = account.quota?.lowestPercentage
+
+        return HStack(spacing: 9) {
+            AccountAvatarView(
+                email: account.email,
+                notes: account.notes,
+                image: viewModel.avatarImage(for: account),
+                size: 30,
+                cornerRadius: 8,
+                ringColor: active ? StudioTheme.mint : nil,
+                ringWidth: active ? 1.5 : 0.9
+            )
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(account.email)
+                        .font(.system(size: 12, weight: active ? .bold : .medium))
+                        .foregroundStyle(StudioTheme.inkPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if active {
+                        Circle()
+                            .fill(StudioTheme.mint)
+                            .frame(width: 5.5, height: 5.5)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    if let note = account.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                        Text(note)
+                            .font(.system(size: 10))
+                            .foregroundStyle(StudioTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    if let lowest {
+                        Text("最低 \(lowest)%")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(StudioTheme.quotaColor(for: lowest))
+                    } else {
+                        Text("暂无配额")
+                            .font(.system(size: 10))
+                            .foregroundStyle(StudioTheme.inkMuted)
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
                 Task {
                     await viewModel.performSwitch(
                         account: account,
@@ -121,17 +347,99 @@ struct MenuBarView: View {
                         launchAfterSwitch: true
                     )
                 }
+            } label: {
+                Text(active ? "启动" : "切号")
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        active ? AnyShapeStyle(StudioTheme.surfaceElevated) : AnyShapeStyle(StudioTheme.solarGradient),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(active ? StudioTheme.hairlineStrong : Color.clear, lineWidth: 1)
+                    )
+                    .foregroundStyle(active ? StudioTheme.inkPrimary : .black.opacity(0.9))
             }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isSwitching)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7.5)
         .background(
-            isCurrent ? StudioTheme.mint.opacity(0.08) : StudioTheme.surfaceWell,
-            in: RoundedRectangle(cornerRadius: 8)
+            active ? StudioTheme.mint.opacity(0.08) : StudioTheme.surface,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(isCurrent ? StudioTheme.mint.opacity(0.4) : StudioTheme.hairline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(active ? StudioTheme.mint.opacity(0.45) : StudioTheme.hairline, lineWidth: 1)
         )
     }
+
+    // MARK: - Footer
+
+    private var footerSection: some View {
+        HStack(spacing: 8) {
+            Button {
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: "main")
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 11))
+                    Text("打开主窗口")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(StudioTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(StudioTheme.hairlineStrong, lineWidth: 1)
+                )
+                .foregroundStyle(StudioTheme.inkPrimary)
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button("退出") {
+                LocalProxyRouter.shared.shutdownAll()
+                MihomoRuntimeService.shared.shutdownAll()
+                NSApp.terminate(nil)
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(StudioTheme.inkSecondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func extractQuotaPills(from account: AntigravityAccount) -> [MenuBarQuotaPill] {
+        guard let groups = account.quota?.groups else { return [] }
+        var result: [MenuBarQuotaPill] = []
+        for g in groups {
+            let prefix = g.name.lowercased().contains("gemini")
+                ? "Gem"
+                : (g.name.lowercased().contains("claude") ? "Cld" : String(g.name.prefix(3)))
+            for b in g.buckets {
+                let win = b.window.lowercased().contains("5h")
+                    ? "5h"
+                    : (b.window.lowercased().contains("week") ? "W" : b.windowBadge)
+                result.append(MenuBarQuotaPill(
+                    id: "\(g.name)-\(b.id)",
+                    shortLabel: "\(prefix)·\(win)",
+                    percentage: b.percentage
+                ))
+            }
+        }
+        return Array(result.prefix(4))
+    }
+}
+
+private struct MenuBarQuotaPill: Identifiable {
+    let id: String
+    let shortLabel: String
+    let percentage: Int
 }

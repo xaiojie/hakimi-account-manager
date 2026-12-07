@@ -15,7 +15,11 @@ struct SettingsSheet: View {
     @State private var globalProxyURL: String = ""
     @State private var autoRefreshMinutes: Int = 0
     @State private var backgroundImagePath: String = ""
-    @State private var backgroundOpacity: Double = 0.28
+    @State private var backgroundOpacity: Double = 0.42
+    @State private var cardOpacity: Double = 0.86
+    @State private var initialBgPath: String = ""
+    @State private var initialBgOpacity: Double = 0.42
+    @State private var initialCardOpacity: Double = 0.86
     @State private var errorMsg: String?
 
     var body: some View {
@@ -24,7 +28,7 @@ struct SettingsSheet: View {
                 icon: "gearshape.fill",
                 title: "应用设置",
                 subtitle: "客户端路径、外观壁纸、网络与数据迁移"
-            ) { dismiss() }
+            ) { cancelAndDismiss() }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -82,8 +86,8 @@ struct SettingsSheet: View {
                     }
 
                     // Section 2: Appearance
-                    settingsCard(title: "外观壁纸（静态 GPU 缓存，零拖动卡顿）") {
-                        VStack(alignment: .leading, spacing: 10) {
+                    settingsCard(title: "外观壁纸与透明度（静态 GPU 缓存，零拖动卡顿）") {
+                        VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
                                 StudioTextInput(placeholder: "留空使用默认暖炭黑工作室渐变", text: $backgroundImagePath, monospaced: true)
                                 StudioSecondaryButton(title: "选择图片", compact: true) {
@@ -92,16 +96,57 @@ struct SettingsSheet: View {
                                 if !backgroundImagePath.isEmpty {
                                     StudioSecondaryButton(title: "清除", compact: true) {
                                         backgroundImagePath = ""
+                                        viewModel.settings.backgroundImagePath = ""
                                     }
                                 }
                             }
+
                             if !backgroundImagePath.isEmpty {
-                                HStack {
-                                    Text("壁纸亮度 \(Int(backgroundOpacity * 100))%")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(StudioTheme.inkSecondary)
-                                    Slider(value: $backgroundOpacity, in: 0.10...0.65, step: 0.05)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("背景壁纸不透明度")
+                                            .font(.caption)
+                                            .foregroundStyle(StudioTheme.inkSecondary)
+                                        Spacer()
+                                        Text("\(Int(round(backgroundOpacity * 100)))%")
+                                            .font(.caption.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(StudioTheme.amber)
+                                    }
+                                    Slider(value: $backgroundOpacity, in: 0.05...1.00, step: 0.01)
                                         .tint(StudioTheme.solar)
+                                        .onChange(of: backgroundOpacity) { _, newValue in
+                                            viewModel.settings.backgroundOpacity = newValue
+                                        }
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("卡片与顶栏不透明度")
+                                        .font(.caption)
+                                        .foregroundStyle(StudioTheme.inkSecondary)
+                                    Spacer()
+                                    Text("\(Int(round(cardOpacity * 100)))%")
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(StudioTheme.mint)
+                                }
+                                Slider(value: $cardOpacity, in: 0.25...1.00, step: 0.01)
+                                    .tint(StudioTheme.mint)
+                                    .onChange(of: cardOpacity) { _, newValue in
+                                        viewModel.settings.cardOpacity = newValue
+                                    }
+                            }
+
+                            HStack {
+                                Text("也可随时点击主窗口右上角「外观滑块」图标实时微调透明度")
+                                    .font(.caption2)
+                                    .foregroundStyle(StudioTheme.inkMuted)
+                                Spacer()
+                                StudioSecondaryButton(title: "同步 Google 头像", systemImage: "person.crop.circle.badge.checkmark", compact: true) {
+                                    Task {
+                                        await viewModel.syncMissingAvatars(force: true)
+                                        viewModel.showToast("已完成 Google 账号头像同步")
+                                    }
                                 }
                             }
                         }
@@ -179,7 +224,7 @@ struct SettingsSheet: View {
 
             HStack {
                 Spacer()
-                StudioSecondaryButton(title: "取消") { dismiss() }
+                StudioSecondaryButton(title: "取消") { cancelAndDismiss() }
                     .keyboardShortcut(.cancelAction)
                 StudioPrimaryButton(title: "保存设置", systemImage: "checkmark") {
                     save()
@@ -188,7 +233,7 @@ struct SettingsSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 580, height: 610)
+        .frame(width: 580, height: 640)
         .background(StudioTheme.surface)
         .onAppear {
             desktopPath = viewModel.settings.desktopLaunchPath
@@ -200,6 +245,10 @@ struct SettingsSheet: View {
             autoRefreshMinutes = viewModel.settings.autoRefreshMinutes
             backgroundImagePath = viewModel.settings.backgroundImagePath
             backgroundOpacity = viewModel.settings.backgroundOpacity
+            cardOpacity = viewModel.settings.cardOpacity
+            initialBgPath = viewModel.settings.backgroundImagePath
+            initialBgOpacity = viewModel.settings.backgroundOpacity
+            initialCardOpacity = viewModel.settings.cardOpacity
         }
     }
 
@@ -233,7 +282,15 @@ struct SettingsSheet: View {
         panel.allowedContentTypes = [.image]
         if panel.runModal() == .OK, let url = panel.url {
             backgroundImagePath = url.path
+            viewModel.settings.backgroundImagePath = url.path
         }
+    }
+
+    private func cancelAndDismiss() {
+        viewModel.settings.backgroundImagePath = initialBgPath
+        viewModel.settings.backgroundOpacity = initialBgOpacity
+        viewModel.settings.cardOpacity = initialCardOpacity
+        dismiss()
     }
 
     private func save() {
@@ -253,6 +310,7 @@ struct SettingsSheet: View {
         updated.autoRefreshMinutes = autoRefreshMinutes
         updated.backgroundImagePath = backgroundImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.backgroundOpacity = backgroundOpacity
+        updated.cardOpacity = cardOpacity
         viewModel.updateSettings(updated)
         viewModel.showToast("设置已保存")
         dismiss()

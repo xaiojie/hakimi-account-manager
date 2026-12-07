@@ -364,3 +364,63 @@ struct StudioSegmentBar<T: Hashable>: View {
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(StudioTheme.hairline))
     }
 }
+
+/// Renders a cached real Google account profile photo clipped cleanly to either a circle or rounded squircle,
+/// gracefully falling back to a color-coded monogram when the avatar hasn't loaded yet.
+struct AccountAvatarView: View {
+    let email: String
+    let notes: String?
+    let image: NSImage?
+    var size: CGFloat = 34
+    var cornerRadius: CGFloat? = nil // nil = circle
+    var ringColor: Color? = nil
+    var ringWidth: CGFloat = 1.8
+
+    var body: some View {
+        let accent = StudioTheme.avatarColor(for: email)
+        let border = ringColor ?? accent.opacity(image == nil ? 0.38 : 0.45)
+
+        ZStack {
+            if let image {
+                if let radius = cornerRadius {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .stroke(border, lineWidth: ringWidth)
+                        )
+                } else {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(border, lineWidth: ringWidth))
+                }
+            } else {
+                if let radius = cornerRadius {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(accent.opacity(0.18))
+                        .frame(width: size, height: size)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .stroke(border, lineWidth: ringWidth)
+                        )
+                } else {
+                    Circle()
+                        .fill(accent.opacity(0.18))
+                        .frame(width: size, height: size)
+                        .overlay(Circle().stroke(border, lineWidth: ringWidth))
+                }
+
+                Text(StudioTheme.monogram(for: email, notes: notes))
+                    .font(.system(size: max(11, size * 0.39), weight: .bold))
+                    .foregroundStyle(accent)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}

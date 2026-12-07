@@ -323,6 +323,7 @@ public struct AntigravityAccount: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var email: String
     public var name: String?
+    public var avatarURL: String?
     public var notes: String?
     public var tags: [String]
     public var token: TokenInfo
@@ -340,6 +341,7 @@ public struct AntigravityAccount: Codable, Equatable, Identifiable, Sendable {
         id: String = UUID().uuidString,
         email: String,
         name: String? = nil,
+        avatarURL: String? = nil,
         notes: String? = nil,
         tags: [String] = [],
         token: TokenInfo,
@@ -356,6 +358,7 @@ public struct AntigravityAccount: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.email = email
         self.name = name
+        self.avatarURL = avatarURL
         self.notes = notes
         self.tags = tags
         self.token = token
@@ -439,6 +442,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoRefreshMinutes: Int
     public var backgroundImagePath: String
     public var backgroundOpacity: Double
+    public var cardOpacity: Double
 
     public init(
         desktopLaunchPath: String = "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
@@ -454,7 +458,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         proxyPresets: [ProxyPreset] = [],
         autoRefreshMinutes: Int = 0,
         backgroundImagePath: String = "",
-        backgroundOpacity: Double = 0.28
+        backgroundOpacity: Double = 0.42,
+        cardOpacity: Double = 0.86
     ) {
         self.desktopLaunchPath = desktopLaunchPath
         self.cliLaunchPath = cliLaunchPath
@@ -470,6 +475,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoRefreshMinutes = autoRefreshMinutes
         self.backgroundImagePath = backgroundImagePath
         self.backgroundOpacity = backgroundOpacity
+        self.cardOpacity = cardOpacity
     }
 
     // Resilient decoding so existing v1 state.json migrates seamlessly
@@ -488,7 +494,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         proxyPresets = try c.decodeIfPresent([ProxyPreset].self, forKey: .proxyPresets) ?? []
         autoRefreshMinutes = try c.decodeIfPresent(Int.self, forKey: .autoRefreshMinutes) ?? 0
         backgroundImagePath = try c.decodeIfPresent(String.self, forKey: .backgroundImagePath) ?? ""
-        backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.28
+        backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.42
+        cardOpacity = try c.decodeIfPresent(Double.self, forKey: .cardOpacity) ?? 0.86
     }
 }
 

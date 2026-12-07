@@ -1,12 +1,15 @@
 import AntigravityCore
+import AppKit
 import SwiftUI
 
 /// Original "Obsidian Studio" Account View:
 /// - Default (`compact: true`): Crisp Horizontal Telemetry Row — all 5 accounts visible at once with
-///   color-coded monogram avatar, 4 inline radial micro-rings, Mihomo node pill, and direct Switch/Launch button.
+///   real Google avatar (or color-coded monogram fallback), 4 inline radial micro-rings, Mihomo node pill, and direct Switch/Launch button.
 /// - Alternate (`compact: false`): Spacious 2-Column Studio Ring Card with radial gauges and clean footer.
 struct AccountCardView: View {
     let account: AntigravityAccount
+    let avatarImage: NSImage?
+    let cardOpacity: Double
     let isCurrent: Bool
     let isSelected: Bool
     let isRefreshing: Bool
@@ -69,9 +72,7 @@ struct AccountCardView: View {
     // MARK: - Default Mode: High-Density Editorial Telemetry Row
 
     private var telemetryRow: some View {
-        let avatarTint = StudioTheme.avatarColor(for: account.email)
-
-        return HStack(spacing: 14) {
+        HStack(spacing: 14) {
             // Checkbox
             Button(action: onToggleSelect) {
                 Image(systemName: isSelected ? "checkmark.square.fill" : "square")
@@ -80,18 +81,15 @@ struct AccountCardView: View {
             }
             .buttonStyle(.plain)
 
-            // Color-coded Avatar Monogram
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(avatarTint.opacity(0.18))
-                    .frame(width: 34, height: 34)
-                Text(StudioTheme.monogram(for: account.email, notes: account.notes))
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(avatarTint)
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(isCurrent ? StudioTheme.mint : avatarTint.opacity(0.35), lineWidth: isCurrent ? 1.5 : 1)
+            // Real Google Avatar (with graceful color-coded monogram fallback)
+            AccountAvatarView(
+                email: account.email,
+                notes: account.notes,
+                image: avatarImage,
+                size: 36,
+                cornerRadius: 10,
+                ringColor: isCurrent ? StudioTheme.mint : nil,
+                ringWidth: isCurrent ? 1.8 : 1.0
             )
 
             // Email + Notes + Tier + Error
@@ -247,7 +245,7 @@ struct AccountCardView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .background(
-            (isHovered ? StudioTheme.surfaceElevated : StudioTheme.surface).opacity(0.94),
+            (isHovered ? StudioTheme.surfaceElevated : StudioTheme.surface).opacity(cardOpacity),
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
@@ -264,9 +262,7 @@ struct AccountCardView: View {
     // MARK: - Alternate Mode: Spacious 2-Column Studio Ring Card
 
     private var studioRingCard: some View {
-        let avatarTint = StudioTheme.avatarColor(for: account.email)
-
-        return VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Button(action: onToggleSelect) {
                     Image(systemName: isSelected ? "checkmark.square.fill" : "square")
@@ -275,14 +271,15 @@ struct AccountCardView: View {
                 }
                 .buttonStyle(.plain)
 
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(avatarTint.opacity(0.18))
-                        .frame(width: 34, height: 34)
-                    Text(StudioTheme.monogram(for: account.email, notes: account.notes))
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundStyle(avatarTint)
-                }
+                AccountAvatarView(
+                    email: account.email,
+                    notes: account.notes,
+                    image: avatarImage,
+                    size: 36,
+                    cornerRadius: 10,
+                    ringColor: isCurrent ? StudioTheme.mint : nil,
+                    ringWidth: isCurrent ? 1.8 : 1.0
+                )
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -344,7 +341,7 @@ struct AccountCardView: View {
                     }
                 }
                 .padding(.vertical, 10)
-                .background(StudioTheme.surfaceWell, in: RoundedRectangle(cornerRadius: 10))
+                .background(StudioTheme.surfaceWell.opacity(max(0.28, cardOpacity * 0.78)), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(StudioTheme.hairline))
             }
 
@@ -376,7 +373,7 @@ struct AccountCardView: View {
             }
         }
         .padding(16)
-        .background(StudioTheme.surface.opacity(0.95), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(StudioTheme.surface.opacity(cardOpacity), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(
