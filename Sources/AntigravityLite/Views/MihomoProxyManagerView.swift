@@ -64,24 +64,26 @@ struct MihomoProxyManagerView: View {
                     .frame(width: 40, height: 40)
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(StudioTheme.solar.opacity(0.32), lineWidth: 1)
+                            .stroke(StudioTheme.solar.opacity(0.36), lineWidth: 1)
                     )
                 Image(systemName: "dot.radiowaves.left.and.right")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(StudioTheme.solar)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 Text("Mihomo 代理中心")
-                    .font(.system(size: 20, weight: .bold))
+                    .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(StudioTheme.inkPrimary)
-                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
                 Text("管理 Mihomo 订阅内核、按分组浏览节点、真实测速与账号出口绑定。")
                     .font(.caption)
-                    .foregroundStyle(StudioTheme.inkPrimary.opacity(0.78))
-                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                    .foregroundStyle(StudioTheme.inkSecondary)
             }
             Spacer()
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(StudioTheme.hairline))
     }
 
     // MARK: - Mihomo Kernel Card
@@ -192,7 +194,7 @@ struct MihomoProxyManagerView: View {
             }
         }
         .padding(16)
-        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(StudioTheme.hairline))
     }
 
@@ -228,7 +230,7 @@ struct MihomoProxyManagerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(StudioTheme.hairline))
     }
 
@@ -255,7 +257,7 @@ struct MihomoProxyManagerView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7.5)
-            .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(StudioTheme.hairlineStrong.opacity(0.9), lineWidth: 1))
             .frame(maxWidth: 360)
 
@@ -291,14 +293,16 @@ struct MihomoProxyManagerView: View {
             HStack {
                 Text("\(filteredSources.count) 项代理")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(StudioTheme.inkPrimary.opacity(0.85))
-                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                    .foregroundStyle(StudioTheme.inkPrimary)
                 Spacer()
                 Text("展开按策略分组浏览与排序，支持按组测速、分配到账号或设为全局默认")
                     .font(.caption)
-                    .foregroundStyle(StudioTheme.inkPrimary.opacity(0.72))
-                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                    .foregroundStyle(StudioTheme.inkSecondary)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6.5)
+            .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(StudioTheme.hairline))
 
             if filteredSources.isEmpty {
                 VStack(spacing: 12) {
@@ -314,7 +318,7 @@ struct MihomoProxyManagerView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 40)
-                .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 12))
+                .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(StudioTheme.hairline))
             } else {
                 ForEach(filteredSources) { source in
@@ -550,10 +554,10 @@ struct MihomoProxyManagerView: View {
                     }
                 }
                 .padding(14)
-                .background(StudioTheme.surfaceWell.opacity(max(0.28, cardAlpha * 0.72)))
+                .background(StudioTheme.cardSurface(opacity: max(0.34, cardAlpha * 0.85)))
             }
         }
-        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(StudioTheme.hairline))
     }
 
@@ -739,7 +743,7 @@ struct MihomoProxyManagerView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(StudioTheme.surfaceElevated.opacity(max(0.42, cardAlpha * 0.92)), in: RoundedRectangle(cornerRadius: 8))
+        .background(StudioTheme.cardElevated(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
     }
 

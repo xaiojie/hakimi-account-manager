@@ -257,7 +257,7 @@ struct AccountCardView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .background(
-            (isHovered ? StudioTheme.surfaceElevated : StudioTheme.surface).opacity(cardOpacity),
+            isHovered ? StudioTheme.cardElevated(opacity: cardOpacity) : StudioTheme.cardSurface(opacity: cardOpacity),
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
@@ -353,7 +353,7 @@ struct AccountCardView: View {
                     }
                 }
                 .padding(.vertical, 10)
-                .background(StudioTheme.surfaceWell.opacity(max(0.28, cardOpacity * 0.78)), in: RoundedRectangle(cornerRadius: 10))
+                .background(StudioTheme.cardElevated(opacity: max(0.30, cardOpacity * 0.85)), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(StudioTheme.hairline))
             }
 
@@ -394,7 +394,7 @@ struct AccountCardView: View {
             }
         }
         .padding(16)
-        .background(StudioTheme.surface.opacity(cardOpacity), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(StudioTheme.cardSurface(opacity: cardOpacity), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(

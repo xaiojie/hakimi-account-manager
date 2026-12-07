@@ -13,8 +13,8 @@ enum StudioTheme {
     static let surfaceHover = Color(red: 0.145, green: 0.145, blue: 0.165)    // #25252A
 
     // Hairline Borders
-    static let hairline = Color.white.opacity(0.075)
-    static let hairlineStrong = Color.white.opacity(0.14)
+    static let hairline = Color.white.opacity(0.11)
+    static let hairlineStrong = Color.white.opacity(0.20)
 
     // Signature Accents (Solar Tangerine + Crisp Mint)
     static let solar = Color(red: 1.000, green: 0.435, blue: 0.188)           // #FF6F30
@@ -29,10 +29,33 @@ enum StudioTheme {
         endPoint: .bottomTrailing
     )
 
-    // Typography
-    static let inkPrimary = Color(red: 0.965, green: 0.965, blue: 0.973)      // #F6F6F8
-    static let inkSecondary = Color(red: 0.635, green: 0.635, blue: 0.675)    // #A2A2AC
-    static let inkMuted = Color(red: 0.440, green: 0.440, blue: 0.480)        // #70707A
+    // Typography (High-legibility luminance even at 25% card opacity over bright wallpapers)
+    static let inkPrimary = Color(red: 0.985, green: 0.985, blue: 0.992)      // #FBFBFD
+    static let inkSecondary = Color(red: 0.845, green: 0.855, blue: 0.885)    // #D7DAE2
+    static let inkMuted = Color(red: 0.720, green: 0.735, blue: 0.775)        // #B8BCC6
+
+    /// Adaptive card fill: uses deep obsidian ink at low opacity so bright wallpapers never wash out text,
+    /// smoothly blending to warm carbon graphite at higher opacities (zero blur, zero GPU overhead).
+    static func cardSurface(opacity: Double) -> Color {
+        let clamped = max(0.25, min(1.0, opacity))
+        let t = max(0.0, min(1.0, (clamped - 0.25) / 0.75))
+        let r = 0.028 + (0.086 - 0.028) * t
+        let g = 0.028 + (0.086 - 0.028) * t
+        let b = 0.038 + (0.098 - 0.038) * t
+        // Floor effective alpha slightly higher on ultra-translucent settings so white/silver small text stays sharp
+        let effectiveAlpha = max(0.38, clamped)
+        return Color(red: r, green: g, blue: b).opacity(effectiveAlpha)
+    }
+
+    static func cardElevated(opacity: Double) -> Color {
+        let clamped = max(0.25, min(1.0, opacity))
+        let t = max(0.0, min(1.0, (clamped - 0.25) / 0.75))
+        let r = 0.045 + (0.114 - 0.045) * t
+        let g = 0.045 + (0.114 - 0.045) * t
+        let b = 0.060 + (0.129 - 0.060) * t
+        let effectiveAlpha = max(0.46, min(1.0, clamped + 0.08))
+        return Color(red: r, green: g, blue: b).opacity(effectiveAlpha)
+    }
 
     static func quotaColor(for percentage: Int) -> Color {
         if percentage >= 60 { return mint }

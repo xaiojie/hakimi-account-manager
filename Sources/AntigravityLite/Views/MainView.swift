@@ -139,9 +139,9 @@ struct MainView: View {
     // MARK: - Top Floating Command Header (Refined Translucent Studio Titlebar)
 
     private var topFloatingCommandBar: some View {
-        let headerBgTop = StudioTheme.canvas.opacity(hasCustomBackground ? max(0.32, cardAlpha * 0.84) : 0.94)
-        let headerBgBottom = StudioTheme.surface.opacity(hasCustomBackground ? max(0.26, cardAlpha * 0.72) : 0.90)
-        let wellOpacity = hasCustomBackground ? max(0.35, cardAlpha * 0.85) : 1.0
+        let headerBgTop = StudioTheme.canvas.opacity(hasCustomBackground ? max(0.50, cardAlpha * 0.88) : 0.94)
+        let headerBgBottom = StudioTheme.surface.opacity(hasCustomBackground ? max(0.42, cardAlpha * 0.78) : 0.90)
+        let wellOpacity = hasCustomBackground ? max(0.52, cardAlpha * 0.88) : 1.0
 
         return HStack(spacing: 12) {
             // Left: Brand emblem + live tunnel status pill aligned cleanly beside traffic lights
@@ -446,7 +446,7 @@ struct MainView: View {
                 active ? AnyShapeStyle(StudioTheme.solarGradient) : AnyShapeStyle(Color.clear),
                 in: Capsule()
             )
-            .foregroundStyle(active ? .black.opacity(0.9) : StudioTheme.inkSecondary)
+            .foregroundStyle(active ? .black.opacity(0.9) : StudioTheme.inkPrimary.opacity(0.86))
         }
         .buttonStyle(.plain)
     }
@@ -679,7 +679,7 @@ struct MainView: View {
                     }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5.5)
-                    .background(StudioTheme.surfaceElevated.opacity(max(0.45, cardAlpha)), in: RoundedRectangle(cornerRadius: 8))
+                    .background(StudioTheme.cardElevated(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong))
                     .foregroundStyle(StudioTheme.inkPrimary)
                 }
@@ -689,7 +689,7 @@ struct MainView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
-        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(
@@ -718,11 +718,15 @@ struct MainView: View {
                 HStack(spacing: 6) {
                     Image(systemName: allSelected ? "checkmark.square.fill" : "square")
                         .font(.system(size: 14))
-                        .foregroundStyle(allSelected ? StudioTheme.solar : StudioTheme.inkMuted)
+                        .foregroundStyle(allSelected ? StudioTheme.solar : StudioTheme.inkSecondary)
                     Text("全选")
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(StudioTheme.inkSecondary)
+                        .foregroundStyle(StudioTheme.inkPrimary)
                 }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5.5)
+                .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
             }
             .buttonStyle(.plain)
 
@@ -730,7 +734,7 @@ struct MainView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
-                    .foregroundStyle(StudioTheme.inkMuted)
+                    .foregroundStyle(StudioTheme.inkSecondary)
                 TextField("搜索邮箱、备注或标签...", text: $viewModel.searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
@@ -745,7 +749,7 @@ struct MainView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 8))
+            .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong.opacity(0.9)))
             .frame(maxWidth: 250)
 
@@ -798,7 +802,7 @@ struct MainView: View {
                 .foregroundStyle(StudioTheme.inkSecondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
-                .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 7))
+                .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
             }
             .menuStyle(.borderlessButton)
@@ -814,10 +818,10 @@ struct MainView: View {
                     Text(viewModel.sortOption.rawValue)
                 }
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(StudioTheme.inkSecondary)
+                .foregroundStyle(StudioTheme.inkPrimary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
-                .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 7))
+                .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
             }
             .menuStyle(.borderlessButton)
@@ -829,7 +833,7 @@ struct MainView: View {
                 layoutPillButton(icon: "rectangle.grid.2x2", mode: .grid, tip: "双列环形卡片视图")
             }
             .padding(2)
-            .background(StudioTheme.surfaceWell.opacity(max(0.45, cardAlpha)), in: RoundedRectangle(cornerRadius: 8))
+            .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairline))
         }
     }

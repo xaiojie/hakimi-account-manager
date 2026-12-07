@@ -100,24 +100,26 @@ struct TwoFactorManagerView: View {
                     .frame(width: 40, height: 40)
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(StudioTheme.mint.opacity(0.32), lineWidth: 1)
+                            .stroke(StudioTheme.mint.opacity(0.36), lineWidth: 1)
                     )
                 Image(systemName: "lock.shield.fill")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(StudioTheme.mint)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 Text("2FA 两步验证中心")
-                    .font(.system(size: 20, weight: .bold))
+                    .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(StudioTheme.inkPrimary)
-                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
                 Text("本地 RFC 6238 TOTP 实时动态码，支持扫码图片导入、Google Authenticator 迁移与账号绑定快捷复制。")
                     .font(.caption)
-                    .foregroundStyle(StudioTheme.inkPrimary.opacity(0.78))
-                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                    .foregroundStyle(StudioTheme.inkSecondary)
             }
             Spacer()
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(StudioTheme.hairline))
     }
 
     private var toolbarRow: some View {
@@ -141,7 +143,7 @@ struct TwoFactorManagerView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7.5)
-            .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(StudioTheme.hairlineStrong.opacity(0.9), lineWidth: 1))
             .frame(maxWidth: 340)
 
@@ -268,7 +270,7 @@ struct TwoFactorManagerView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(StudioTheme.surfaceWell.opacity(max(0.32, cardAlpha * 0.80)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(StudioTheme.cardElevated(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(justCopied ? StudioTheme.mint.opacity(0.55) : StudioTheme.hairlineStrong, lineWidth: 1)
@@ -314,7 +316,7 @@ struct TwoFactorManagerView: View {
             }
         }
         .padding(14)
-        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(justCopied ? StudioTheme.mint.opacity(0.55) : StudioTheme.hairline, lineWidth: 1)
@@ -351,7 +353,7 @@ struct TwoFactorManagerView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
         .padding(.horizontal, 20)
-        .background(StudioTheme.surface.opacity(cardAlpha), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(StudioTheme.hairline))
     }
 
