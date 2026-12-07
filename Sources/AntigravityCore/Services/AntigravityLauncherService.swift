@@ -271,6 +271,11 @@ public enum AntigravityLauncherService {
             openArgs.append(contentsOf: electronArgs)
         }
 
+        DiagnosticLog.info(
+            "Launcher",
+            "launchDesktop appRoot=\(appRoot) proxy=\(proxy) openArgs=\(openArgs.joined(separator: " "))"
+        )
+
         try spawnDetachedSession(
             executable: "/usr/bin/open",
             arguments: openArgs,
@@ -278,14 +283,24 @@ public enum AntigravityLauncherService {
         )
 
         // Wait briefly for Antigravity Desktop main PID to appear (read-only observation only)
+        var foundPid: Int32?
         let deadline = Date().addingTimeInterval(5.0)
         while Date() < deadline {
             if let pid = findRunningAntigravityDesktopPIDs().mainPids.first {
-                return pid
+                foundPid = pid
+                break
             }
             Thread.sleep(forTimeInterval: 0.15)
         }
-        return nil
+        // Log read-only snapshot 1.5s later so we have exact ground truth of desktop + language_server proxy env
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+            let status = inspectRunningAntigravityProxyStatus()
+            DiagnosticLog.info(
+                "Launcher",
+                "post-launch snapshot desktopPid=\(status.desktopPid.map(String.init) ?? "nil") desktopHTTPS=\(status.desktopHTTPSProxy ?? "nil") desktopArg=\(status.desktopProxyArg ?? "nil") lsPid=\(status.languageServerPid.map(String.init) ?? "nil") lsHTTPS=\(status.languageServerHTTPSProxy ?? "nil")"
+            )
+        }
+        return foundPid
     }
 
     /// Spawns a command in a brand-new session (`POSIX_SPAWN_SETSID`) with stdin/stdout/stderr
@@ -330,6 +345,10 @@ public enum AntigravityLauncherService {
         DispatchQueue.global(qos: .utility).async {
             var status: Int32 = 0
             while Darwin.waitpid(childPid, &status, 0) < 0 && errno == EINTR {}
+            let exitCode = (status >> 8) & 0xFF
+            if exitCode != 0 {
+                DiagnosticLog.warn("Launcher", "open pid=\(childPid) exited non-zero status=\(exitCode)")
+            }
         }
     }
 

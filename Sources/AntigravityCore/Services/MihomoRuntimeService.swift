@@ -650,6 +650,10 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         }
         oldDaemon?.terminate()
 
+        DiagnosticLog.info(
+            "Mihomo",
+            "tunnel ready source=\(source.name) node=\(nodeName) isGroup=\(isGroup) internal_port=127.0.0.1:\(proxyPort) pid=\(newDaemon.process.processIdentifier)"
+        )
         return MihomoUpstreamTunnel(port: proxyPort, username: username, password: password)
     }
 

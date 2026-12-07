@@ -99,8 +99,6 @@ public final class LocalProxyRouter: @unchecked Sendable {
         var socks5Count = 0
         var lastConnectedAt: Date?
         var lastError: String?
-        let acceptQueue: DispatchQueue
-        let workerQueue: DispatchQueue
         let concurrencySemaphore = DispatchSemaphore(value: LocalProxyRouter.maxConcurrentConnections)
 
         init(routeKey: String, port: UInt16, listenFD: Int32, upstream: ProxyRouterUpstream, upstreamLabel: String) {
@@ -109,8 +107,6 @@ public final class LocalProxyRouter: @unchecked Sendable {
             self.listenFD = listenFD
             self.upstream = upstream
             self.upstreamLabel = upstreamLabel
-            self.acceptQueue = DispatchQueue(label: "antigravity.router.accept.\(port)", qos: .userInitiated)
-            self.workerQueue = DispatchQueue(label: "antigravity.router.worker.\(port)", qos: .userInitiated, attributes: .concurrent)
         }
 
         func snapshotStats() -> ProxyRouteStats {
@@ -215,7 +211,10 @@ public final class LocalProxyRouter: @unchecked Sendable {
         }
 
         if installedPort == entry.port {
+            DiagnosticLog.info("Router", "listening route=\(routeKey) port=127.0.0.1:\(entry.port) upstream=\(upstreamLabel)")
             startAcceptLoop(for: entry)
+        } else {
+            DiagnosticLog.info("Router", "reused route=\(routeKey) port=127.0.0.1:\(installedPort) upstream=\(upstreamLabel)")
         }
         return installedPort
     }
@@ -349,7 +348,9 @@ public final class LocalProxyRouter: @unchecked Sendable {
     }
 
     private func startAcceptLoop(for entry: RouteEntry) {
-        entry.acceptQueue.async { [weak self] in
+        // Dedicated OS thread for accept() and per-connection 128KB threads for poll() relay so
+        // long-lived HTTP/2 + gRPC + SOCKS5 tunnels NEVER starve macOS GCD's 64-thread global pool!
+        let acceptThread = Thread { [weak self] in
             while true {
                 var clientAddr = sockaddr_in()
                 var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -376,21 +377,29 @@ public final class LocalProxyRouter: @unchecked Sendable {
 
                 self.configureSocket(clientFD, isListener: false)
 
-                // Bound concurrency cleanly
                 if entry.concurrencySemaphore.wait(timeout: .now()) == .timedOut {
+                    DiagnosticLog.warn("Router", "rejected connection on :\(entry.port) (capacity limit reached)")
                     Darwin.close(clientFD)
                     continue
                 }
 
-                entry.workerQueue.async {
+                let worker = Thread {
                     defer {
                         entry.concurrencySemaphore.signal()
                         Darwin.close(clientFD)
                     }
                     self.handleClient(clientFD: clientFD, entry: entry)
                 }
+                worker.name = "agylite.relay.\(entry.port)"
+                worker.stackSize = 128 * 1024
+                worker.qualityOfService = .userInitiated
+                worker.start()
             }
         }
+        acceptThread.name = "agylite.accept.\(entry.port)"
+        acceptThread.stackSize = 128 * 1024
+        acceptThread.qualityOfService = .userInitiated
+        acceptThread.start()
     }
 
     // MARK: - Per-Connection Protocol Detection & Relay
@@ -424,6 +433,7 @@ public final class LocalProxyRouter: @unchecked Sendable {
                 try handleHTTPClient(clientFD: clientFD, firstByte: firstByte, entry: entry)
             }
         } catch {
+            DiagnosticLog.warn("Router", "conn error on :\(entry.port): \(error.localizedDescription)")
             entry.lock.withLock {
                 entry.lastError = error.localizedDescription
             }
@@ -488,11 +498,13 @@ public final class LocalProxyRouter: @unchecked Sendable {
 
         let target = Destination(host: host, port: port)
         let upstream = entry.lock.withLock { entry.upstream }
+        let t0 = Date()
 
         let upstreamFD: Int32
         do {
             upstreamFD = try dialUpstream(upstream: upstream, target: target)
         } catch {
+            DiagnosticLog.warn("Router", "socks5 dial failed port=:\(entry.port) target=\(target.authority) err=\(error.localizedDescription)")
             _ = writeAll(fd: clientFD, bytes: [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             throw error
         }
@@ -500,6 +512,8 @@ public final class LocalProxyRouter: @unchecked Sendable {
 
         guard writeAll(fd: clientFD, bytes: [0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]) else { return }
 
+        let dialMs = Int(Date().timeIntervalSince(t0) * 1000)
+        DiagnosticLog.info("Router", "socks5 relay start port=:\(entry.port) target=\(target.authority) dial_ms=\(dialMs)")
         entry.lock.withLock { entry.lastError = nil }
         setSocketTimeout(clientFD, seconds: 0)
         setSocketTimeout(upstreamFD, seconds: 0)
@@ -554,10 +568,12 @@ public final class LocalProxyRouter: @unchecked Sendable {
                 return
             }
 
+            let t0 = Date()
             let upstreamFD: Int32
             do {
                 upstreamFD = try dialUpstream(upstream: upstream, target: target)
             } catch {
+                DiagnosticLog.warn("Router", "http_connect dial failed port=:\(entry.port) target=\(target.authority) err=\(error.localizedDescription)")
                 _ = writeAll(fd: clientFD, data: Data("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".utf8))
                 throw error
             }
@@ -566,6 +582,8 @@ public final class LocalProxyRouter: @unchecked Sendable {
             let reply = Data("\(httpVersion) 200 Connection Established\r\n\r\n".utf8)
             guard writeAll(fd: clientFD, data: reply) else { return }
 
+            let dialMs = Int(Date().timeIntervalSince(t0) * 1000)
+            DiagnosticLog.info("Router", "http_connect relay start port=:\(entry.port) target=\(target.authority) dial_ms=\(dialMs)")
             entry.lock.withLock { entry.lastError = nil }
             setSocketTimeout(clientFD, seconds: 0)
             setSocketTimeout(upstreamFD, seconds: 0)
