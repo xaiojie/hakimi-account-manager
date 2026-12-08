@@ -196,7 +196,16 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertNotNil(usage)
         XCTAssertEqual(usage?.usedBytes, 314_572_800)
         XCTAssertEqual(usage?.totalBytes, 1_073_741_824)
-        XCTAssertEqual(usage?.formattedUsageText, "已用 300.0 MB / 1024.0 MB")
+        XCTAssertEqual(usage?.formattedUsageText, "机场总用 0.29 GB / 1.00 GB")
+
+        let source = MihomoProxySource(
+            name: "测试",
+            kind: .subscription,
+            rawConfigText: "",
+            usage: SubscriptionTrafficUsage(uploadBytes: 0, downloadBytes: 0, totalBytes: 200 * 1_073_741_824),
+            appTrackedBytes: 536_870_912 // 0.50 GB
+        )
+        XCTAssertEqual(source.formattedAppUsageText, "本工具/agy 已用 0.50 GB / 200.00 GB")
 
         let filename = MihomoSubscriptionService.parseFilenameFromContentDisposition(
             "attachment; filename*=UTF-8''%E8%8B%8F%E8%8F%B2%E5%AE%B6%E5%AE%BD.yaml"

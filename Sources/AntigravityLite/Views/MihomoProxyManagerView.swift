@@ -625,20 +625,20 @@ struct MihomoProxyManagerView: View {
 
                 Spacer()
 
-                if let usage = source.usage {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        if let usedText = usage.formattedUsageText {
-                            Text(usedText)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(StudioTheme.inkPrimary)
-                        }
-                        if let expireText = usage.formattedExpireText {
-                            Text(expireText)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(StudioTheme.inkMuted)
-                        }
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(source.formattedAppUsageText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(StudioTheme.inkPrimary)
+                    if let expireText = source.usage?.formattedExpireText {
+                        Text(expireText)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(StudioTheme.inkMuted)
                     }
                 }
+                .help(
+                    "仅统计本助手与 Antigravity / agy CLI 通过此订阅消耗的流量（不含比特浏览器映射与外部代理软件）"
+                    + (source.usage?.formattedUsageText.map { "\n\($0)" } ?? "")
+                )
 
                 StudioPrimaryButton(title: "分配", systemImage: "arrow.right", isDisabled: source.nodes.isEmpty, compact: true) {
                     let initialNode = activeGroup?.name ?? leafNodes.first?.name ?? source.nodes.first?.name ?? ""
@@ -668,6 +668,9 @@ struct MihomoProxyManagerView: View {
                         Button("更新订阅") {
                             Task { await viewModel.refreshMihomoSource(source) }
                         }
+                    }
+                    Button("清零本工具流量统计") {
+                        viewModel.resetAppTrackedTraffic(for: source)
                     }
                     Divider()
                     Button("删除此代理源", role: .destructive) {

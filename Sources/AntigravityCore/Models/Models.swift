@@ -139,14 +139,18 @@ public struct SubscriptionTrafficUsage: Codable, Equatable, Hashable, Sendable {
 
     public var usedBytes: UInt64 { uploadBytes + downloadBytes }
 
+    public static func formatGB(_ bytes: UInt64) -> String {
+        let gb = Double(bytes) / (1024.0 * 1024.0 * 1024.0)
+        return String(format: "%.2f GB", gb)
+    }
+
     public var formattedUsageText: String? {
         guard totalBytes > 0 || usedBytes > 0 else { return nil }
-        let usedMB = Double(usedBytes) / (1024.0 * 1024.0)
+        let usedStr = Self.formatGB(usedBytes)
         if totalBytes > 0 {
-            let totalMB = Double(totalBytes) / (1024.0 * 1024.0)
-            return String(format: "已用 %.1f MB / %.1f MB", usedMB, totalMB)
+            return "机场总用 \(usedStr) / \(Self.formatGB(totalBytes))"
         }
-        return String(format: "已用 %.1f MB", usedMB)
+        return "机场总用 \(usedStr)"
     }
 
     public var formattedExpireText: String? {
@@ -238,6 +242,8 @@ public struct MihomoProxySource: Codable, Equatable, Identifiable, Hashable, Sen
     public var configIsJSON: Bool
     public var nodes: [MihomoNode]
     public var usage: SubscriptionTrafficUsage?
+    /// Cumulative traffic bytes routed exclusively by this app & Antigravity / agy CLI (excludes external apps & BitBrowser port mappings).
+    public var appTrackedBytes: UInt64
     public var updatedAt: Int64
     public var lastError: String?
 
@@ -250,6 +256,7 @@ public struct MihomoProxySource: Codable, Equatable, Identifiable, Hashable, Sen
         configIsJSON: Bool = false,
         nodes: [MihomoNode] = [],
         usage: SubscriptionTrafficUsage? = nil,
+        appTrackedBytes: UInt64 = 0,
         updatedAt: Int64 = Int64(Date().timeIntervalSince1970),
         lastError: String? = nil
     ) {
@@ -261,8 +268,32 @@ public struct MihomoProxySource: Codable, Equatable, Identifiable, Hashable, Sen
         self.configIsJSON = configIsJSON
         self.nodes = nodes
         self.usage = usage
+        self.appTrackedBytes = appTrackedBytes
         self.updatedAt = updatedAt
         self.lastError = lastError
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decodeIfPresent(MihomoSourceKind.self, forKey: .kind) ?? .subscription
+        subscriptionURL = try c.decodeIfPresent(String.self, forKey: .subscriptionURL)
+        rawConfigText = try c.decodeIfPresent(String.self, forKey: .rawConfigText) ?? ""
+        configIsJSON = try c.decodeIfPresent(Bool.self, forKey: .configIsJSON) ?? false
+        nodes = try c.decodeIfPresent([MihomoNode].self, forKey: .nodes) ?? []
+        usage = try c.decodeIfPresent(SubscriptionTrafficUsage.self, forKey: .usage)
+        appTrackedBytes = try c.decodeIfPresent(UInt64.self, forKey: .appTrackedBytes) ?? 0
+        updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? Int64(Date().timeIntervalSince1970)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+    }
+
+    public var formattedAppUsageText: String {
+        let usedStr = SubscriptionTrafficUsage.formatGB(appTrackedBytes)
+        if let total = usage?.totalBytes, total > 0 {
+            return "本工具/agy 已用 \(usedStr) / \(SubscriptionTrafficUsage.formatGB(total))"
+        }
+        return "本工具/agy 已用 \(usedStr)"
     }
 
     public var leafNodes: [MihomoNode] {

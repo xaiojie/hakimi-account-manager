@@ -892,7 +892,9 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         let entryPort = try LocalProxyRouter.shared.ensureEntry(
             routeKey: effectiveRouteKey,
             upstream: .mihomo(upstream),
-            upstreamLabel: "\(source.name) · \(nodeName)"
+            upstreamLabel: "\(source.name) · \(nodeName)",
+            sourceId: source.id,
+            countsTowardAppTraffic: true
         )
         return "http://127.0.0.1:\(entryPort)"
     }

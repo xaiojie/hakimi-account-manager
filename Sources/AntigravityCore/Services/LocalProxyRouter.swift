@@ -93,6 +93,9 @@ public final class LocalProxyRouter: @unchecked Sendable {
         var isStopped = false
         var upstream: ProxyRouterUpstream
         var upstreamLabel: String
+        var sourceId: UUID?
+        var countsTowardAppTraffic: Bool
+        var bytesTransferred: UInt64 = 0
         var totalConnections = 0
         var activeConnections = 0
         var httpConnectCount = 0
@@ -101,12 +104,22 @@ public final class LocalProxyRouter: @unchecked Sendable {
         var lastError: String?
         let concurrencySemaphore = DispatchSemaphore(value: LocalProxyRouter.maxConcurrentConnections)
 
-        init(routeKey: String, port: UInt16, listenFD: Int32, upstream: ProxyRouterUpstream, upstreamLabel: String) {
+        init(
+            routeKey: String,
+            port: UInt16,
+            listenFD: Int32,
+            upstream: ProxyRouterUpstream,
+            upstreamLabel: String,
+            sourceId: UUID? = nil,
+            countsTowardAppTraffic: Bool = true
+        ) {
             self.routeKey = routeKey
             self.port = port
             self.listenFD = listenFD
             self.upstream = upstream
             self.upstreamLabel = upstreamLabel
+            self.sourceId = sourceId
+            self.countsTowardAppTraffic = countsTowardAppTraffic
         }
 
         func snapshotStats() -> ProxyRouteStats {
@@ -138,6 +151,7 @@ public final class LocalProxyRouter: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: RouteEntry] = [:]
+    private var pendingAppTrafficBytesBySource: [UUID: UInt64] = [:]
 
     public init() {
         // Ignore process-wide SIGPIPE as an extra safety net alongside SO_NOSIGPIPE
@@ -164,7 +178,9 @@ public final class LocalProxyRouter: @unchecked Sendable {
     public func ensureEntry(
         routeKey: String,
         upstream: ProxyRouterUpstream,
-        upstreamLabel: String
+        upstreamLabel: String,
+        sourceId: UUID? = nil,
+        countsTowardAppTraffic: Bool = true
     ) throws -> UInt16 {
         let existingPort: UInt16? = lock.withLock {
             guard let entry = entries[routeKey] else { return nil }
@@ -172,6 +188,8 @@ public final class LocalProxyRouter: @unchecked Sendable {
                 if entry.isStopped { return false }
                 entry.upstream = upstream
                 entry.upstreamLabel = upstreamLabel
+                entry.sourceId = sourceId
+                entry.countsTowardAppTraffic = countsTowardAppTraffic
                 return true
             }
             return alive ? entry.port : nil
@@ -190,7 +208,9 @@ public final class LocalProxyRouter: @unchecked Sendable {
             port: boundPort,
             listenFD: listenFD,
             upstream: upstream,
-            upstreamLabel: upstreamLabel
+            upstreamLabel: upstreamLabel,
+            sourceId: sourceId,
+            countsTowardAppTraffic: countsTowardAppTraffic
         )
 
         let installedPort: UInt16 = lock.withLock {
@@ -199,6 +219,8 @@ public final class LocalProxyRouter: @unchecked Sendable {
                     if raced.isStopped { return false }
                     raced.upstream = upstream
                     raced.upstreamLabel = upstreamLabel
+                    raced.sourceId = sourceId
+                    raced.countsTowardAppTraffic = countsTowardAppTraffic
                     return true
                 }
                 if alive {
@@ -270,7 +292,9 @@ public final class LocalProxyRouter: @unchecked Sendable {
             port: fixedPort,
             listenFD: listenFD,
             upstream: upstream,
-            upstreamLabel: upstreamLabel
+            upstreamLabel: upstreamLabel,
+            sourceId: nil,
+            countsTowardAppTraffic: false
         )
         lock.withLock {
             entries[routeKey] = entry
@@ -311,6 +335,27 @@ public final class LocalProxyRouter: @unchecked Sendable {
     public func allStats() -> [ProxyRouteStats] {
         let snapshot = lock.withLock { Array(entries.values) }
         return snapshot.map { $0.snapshotStats() }.sorted { $0.port < $1.port }
+    }
+
+    /// Atomically drains per-subscription bytes relayed exclusively for this app & Antigravity/agy.
+    public func drainAppTrafficDeltas() -> [UUID: UInt64] {
+        lock.withLock {
+            let snapshot = pendingAppTrafficBytesBySource
+            pendingAppTrafficBytesBySource.removeAll(keepingCapacity: true)
+            return snapshot
+        }
+    }
+
+    private func recordRelayedBytes(_ count: UInt64, for entry: RouteEntry) {
+        guard count > 0 else { return }
+        let (shouldCount, sourceId) = entry.lock.withLock { () -> (Bool, UUID?) in
+            entry.bytesTransferred &+= count
+            return (entry.countsTowardAppTraffic, entry.sourceId)
+        }
+        guard shouldCount, let sourceId else { return }
+        lock.withLock {
+            pendingAppTrafficBytesBySource[sourceId, default: 0] &+= count
+        }
     }
 
     public func shutdownAll() {
@@ -584,7 +629,7 @@ public final class LocalProxyRouter: @unchecked Sendable {
         entry.lock.withLock { entry.lastError = nil }
         setSocketTimeout(clientFD, seconds: 0)
         setSocketTimeout(upstreamFD, seconds: 0)
-        relayBidirectional(clientFD: clientFD, upstreamFD: upstreamFD, initialToUpstream: Data())
+        relayBidirectional(clientFD: clientFD, upstreamFD: upstreamFD, initialToUpstream: Data(), entry: entry)
     }
 
     // MARK: - HTTP CONNECT & Plain HTTP Ingress (Go language_server HTTPS_PROXY=http://)
@@ -654,7 +699,7 @@ public final class LocalProxyRouter: @unchecked Sendable {
             entry.lock.withLock { entry.lastError = nil }
             setSocketTimeout(clientFD, seconds: 0)
             setSocketTimeout(upstreamFD, seconds: 0)
-            relayBidirectional(clientFD: clientFD, upstreamFD: upstreamFD, initialToUpstream: leftover)
+            relayBidirectional(clientFD: clientFD, upstreamFD: upstreamFD, initialToUpstream: leftover, entry: entry)
         } else {
             // Plain HTTP proxy request (e.g. GET http://example.com/path HTTP/1.1)
             guard let url = URL(string: requestTarget), let host = url.host, !host.isEmpty else {
@@ -694,7 +739,7 @@ public final class LocalProxyRouter: @unchecked Sendable {
             entry.lock.withLock { entry.lastError = nil }
             setSocketTimeout(clientFD, seconds: 0)
             setSocketTimeout(upstreamFD, seconds: 0)
-            relayBidirectional(clientFD: clientFD, upstreamFD: upstreamFD, initialToUpstream: forwardPayload)
+            relayBidirectional(clientFD: clientFD, upstreamFD: upstreamFD, initialToUpstream: forwardPayload, entry: entry)
         }
     }
 
@@ -948,9 +993,17 @@ public final class LocalProxyRouter: @unchecked Sendable {
 
     // MARK: - Bidirectional Half-Close TCP Relay (poll-based, zero thread explosion)
 
-    private func relayBidirectional(clientFD: Int32, upstreamFD: Int32, initialToUpstream: Data) {
+    private func relayBidirectional(clientFD: Int32, upstreamFD: Int32, initialToUpstream: Data, entry: RouteEntry) {
+        var bufferedBytes: UInt64 = 0
+        defer {
+            if bufferedBytes > 0 {
+                recordRelayedBytes(bufferedBytes, for: entry)
+            }
+        }
+
         if !initialToUpstream.isEmpty {
             guard writeAll(fd: upstreamFD, data: initialToUpstream) else { return }
+            bufferedBytes &+= UInt64(initialToUpstream.count)
         }
 
         var clientReadOpen = true
@@ -968,6 +1021,10 @@ public final class LocalProxyRouter: @unchecked Sendable {
                 break
             }
             if rc == 0 {
+                if bufferedBytes > 0 {
+                    recordRelayedBytes(bufferedBytes, for: entry)
+                    bufferedBytes = 0
+                }
                 continue
             }
 
@@ -977,6 +1034,7 @@ public final class LocalProxyRouter: @unchecked Sendable {
                     if !writeAll(fd: upstreamFD, pointer: buffer, count: n) {
                         break
                     }
+                    bufferedBytes &+= UInt64(n)
                 } else if n == 0 {
                     clientReadOpen = false
                     Darwin.shutdown(upstreamFD, SHUT_WR)
@@ -991,12 +1049,18 @@ public final class LocalProxyRouter: @unchecked Sendable {
                     if !writeAll(fd: clientFD, pointer: buffer, count: n) {
                         break
                     }
+                    bufferedBytes &+= UInt64(n)
                 } else if n == 0 {
                     upstreamReadOpen = false
                     Darwin.shutdown(clientFD, SHUT_WR)
                 } else if errno != EINTR {
                     break
                 }
+            }
+
+            if bufferedBytes >= 65536 {
+                recordRelayedBytes(bufferedBytes, for: entry)
+                bufferedBytes = 0
             }
         }
     }

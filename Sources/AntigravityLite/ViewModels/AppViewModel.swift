@@ -422,6 +422,8 @@ public final class AppViewModel {
     private func startTelemetryMonitor() {
         telemetryTask?.cancel()
         telemetryTask = Task { [weak self] in
+            var tickCount = 0
+            var dirtyTraffic = false
             while !Task.isCancelled {
                 let status = await Task.detached(priority: .utility) {
                     AntigravityLauncherService.inspectRunningAntigravityProxyStatus()
@@ -429,6 +431,14 @@ public final class AppViewModel {
                 await MainActor.run {
                     guard let self else { return }
                     self.runningDesktopProxyStatus = status
+                    if self.applyPendingAppTrafficDeltas() {
+                        dirtyTraffic = true
+                    }
+                    tickCount &+= 1
+                    if dirtyTraffic && tickCount % 5 == 0 {
+                        dirtyTraffic = false
+                        self.persist()
+                    }
                     self.liveTunnelVersion &+= 1
                 }
                 try? await Task.sleep(for: .seconds(4))
@@ -469,7 +479,31 @@ public final class AppViewModel {
         }
     }
 
+    @discardableResult
+    private func applyPendingAppTrafficDeltas() -> Bool {
+        let deltas = LocalProxyRouter.shared.drainAppTrafficDeltas()
+        guard !deltas.isEmpty else { return false }
+        var changed = false
+        for (sourceId, bytes) in deltas where bytes > 0 {
+            if let idx = settings.mihomoSources.firstIndex(where: { $0.id == sourceId }) {
+                settings.mihomoSources[idx].appTrackedBytes &+= bytes
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    public func resetAppTrackedTraffic(for source: MihomoProxySource) {
+        _ = applyPendingAppTrafficDeltas()
+        if let idx = settings.mihomoSources.firstIndex(where: { $0.id == source.id }) {
+            settings.mihomoSources[idx].appTrackedBytes = 0
+            persist()
+            showToast("已清零「\(source.name)」的本工具/agy 流量统计")
+        }
+    }
+
     public func persist() {
+        _ = applyPendingAppTrafficDeltas()
         let state = PersistedState(
             version: 1,
             currentAccountId: currentAccountId,
@@ -540,6 +574,7 @@ public final class AppViewModel {
                 }) {
                     var merged = src
                     merged.id = settings.mihomoSources[idx].id
+                    merged.appTrackedBytes = settings.mihomoSources[idx].appTrackedBytes
                     settings.mihomoSources[idx] = merged
                     updated += 1
                 } else {
@@ -622,11 +657,13 @@ public final class AppViewModel {
                 binaryPath: binary
             )
             if let idx = settings.mihomoSources.firstIndex(where: { $0.id == source.id }) {
-                settings.mihomoSources[idx] = refreshed
+                var merged = refreshed
+                merged.appTrackedBytes = settings.mihomoSources[idx].appTrackedBytes
+                settings.mihomoSources[idx] = merged
                 MihomoRuntimeService.shared.stopSource(source.id)
                 persist()
                 hotRebindActiveRoutesIfNeeded()
-                checkMissingNodesAfterSubscriptionRefresh(refreshed)
+                checkMissingNodesAfterSubscriptionRefresh(merged)
             }
             showToast("已更新订阅「\(refreshed.name)」（\(refreshed.leafNodes.count) 个节点）")
         } catch {
