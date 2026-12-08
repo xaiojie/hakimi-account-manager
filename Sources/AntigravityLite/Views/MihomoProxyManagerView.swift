@@ -19,6 +19,7 @@ struct MihomoProxyManagerView: View {
     @State private var nodeSortBySource: [UUID: ProxyNodeSortOrder] = [:]
     @State private var showKernelDetails: Bool = true
     @State private var assignTarget: AssignNodeTarget?
+    @State private var editingPortMapping: LocalProxyPortMapping?
 
     private var cardAlpha: Double {
         max(0.25, min(1.0, viewModel.settings.cardOpacity))
@@ -42,6 +43,7 @@ struct MihomoProxyManagerView: View {
                 pageHeader
                 kernelCard
                 globalDefaultBanner
+                localPortMappingsCard
                 searchAndActionRow
                 sourcesListSection
             }
@@ -52,6 +54,10 @@ struct MihomoProxyManagerView: View {
         .background(Color.clear)
         .sheet(item: $assignTarget) { target in
             AssignMihomoNodeSheet(viewModel: viewModel, target: target)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(item: $editingPortMapping) { mapping in
+            EditLocalPortMappingSheet(viewModel: viewModel, mapping: mapping)
                 .preferredColorScheme(.dark)
         }
     }
@@ -268,6 +274,216 @@ struct MihomoProxyManagerView: View {
         .padding(.vertical, 10)
         .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(StudioTheme.hairline))
+    }
+
+    // MARK: - Local Fixed-Port Proxy Mappings (BitBrowser / Third-Party SOCKS5 & HTTP)
+
+    private var localPortMappingsCard: some View {
+        let mappings = viewModel.settings.localPortMappings
+        let activeCount = mappings.filter { $0.enabled && viewModel.portMappingStats(for: $0)?.isListening == true }.count
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(StudioTheme.sky.opacity(0.16))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "arrow.left.arrow.right.circle.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(StudioTheme.sky)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        Text("本地端口映射（比特浏览器 / Socks5 & HTTP）")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(StudioTheme.inkPrimary)
+                        if !mappings.isEmpty {
+                            Text("\(activeCount)/\(mappings.count) 运行中")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    (activeCount > 0 ? StudioTheme.mint : StudioTheme.inkMuted).opacity(0.16),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(activeCount > 0 ? StudioTheme.mint : StudioTheme.inkSecondary)
+                        }
+                    }
+                    Text("将 VLESS / Hysteria2 节点映射为固定本地端口（同端口同时支持 Socks5 与 HTTP），直接粘入比特浏览器「代理主机」框。")
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                }
+
+                Spacer()
+
+                if !mappings.isEmpty {
+                    StudioSecondaryButton(
+                        title: "批量复制全部",
+                        systemImage: "doc.on.doc",
+                        isDisabled: mappings.allSatisfy { !$0.enabled },
+                        compact: true
+                    ) {
+                        viewModel.copyAllEnabledPortMappingsForBitBrowser()
+                    }
+                    .help("按行复制所有已启用映射的 socks5://127.0.0.1:端口，适合批量导入比特浏览器")
+                }
+            }
+
+            if mappings.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.sky)
+                    Text("在下方订阅展开任意节点，点击「映射端口」即可自动分配固定本地端口（从 18001 递增）并复制 Socks5 地址。")
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.inkMuted)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(StudioTheme.surfaceWell.opacity(max(0.55, cardAlpha)), in: RoundedRectangle(cornerRadius: 8))
+            } else {
+                Divider().overlay(StudioTheme.hairline)
+
+                VStack(spacing: 7) {
+                    ForEach(mappings) { mapping in
+                        portMappingRow(mapping)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(activeCount > 0 ? StudioTheme.sky.opacity(0.35) : StudioTheme.hairline)
+        )
+    }
+
+    private func portMappingRow(_ mapping: LocalProxyPortMapping) -> some View {
+        let stats = viewModel.portMappingStats(for: mapping)
+        let isListening = mapping.enabled && (stats?.isListening == true)
+        let isBusy = viewModel.busyPortMappingIds.contains(mapping.id)
+        let errMsg = viewModel.portMappingErrorById[mapping.id]
+        let sourceName = viewModel.settings.mihomoSources.first(where: { $0.id == mapping.sourceId })?.name ?? "未知订阅"
+        let exitInfo = viewModel.exitInfoByMappingId[mapping.id]
+        let isCheckingExit = viewModel.checkingExitMappingIds.contains(mapping.id)
+
+        return HStack(spacing: 10) {
+            // Fixed Local Address Pill
+            Button {
+                viewModel.copyBitBrowserProxy(for: mapping, scheme: "socks5")
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(isBusy ? StudioTheme.amber : (errMsg != nil ? StudioTheme.coral : (isListening ? StudioTheme.mint : StudioTheme.inkMuted)))
+                        .frame(width: 6.5, height: 6.5)
+                    Text("127.0.0.1:\(String(mapping.port))")
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    if let total = stats?.totalConnections, total > 0 {
+                        Text("· \(total)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .opacity(0.8)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    (isListening ? StudioTheme.mint : (errMsg != nil ? StudioTheme.coral : StudioTheme.inkMuted)).opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .foregroundStyle(isListening ? StudioTheme.mint : (errMsg != nil ? StudioTheme.coral : StudioTheme.inkSecondary))
+            }
+            .buttonStyle(.plain)
+            .help("点击复制 \(mapping.socks5URL)\n同时支持 HTTP: \(mapping.httpURL)")
+
+            // Target Node Info
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(mapping.nodeName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(StudioTheme.inkPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if !mapping.label.isEmpty {
+                        Text(mapping.label)
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(StudioTheme.solar.opacity(0.18), in: Capsule())
+                            .foregroundStyle(StudioTheme.amber)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Text(sourceName)
+                        .font(.caption2)
+                        .foregroundStyle(StudioTheme.inkMuted)
+                    if let errMsg {
+                        Text("· \(errMsg)")
+                            .font(.caption2)
+                            .foregroundStyle(StudioTheme.coral)
+                            .lineLimit(1)
+                    } else if let exitInfo {
+                        Text("· \(exitInfo.compactBadge)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(exitInfo.isRestrictedRegion ? StudioTheme.coral : StudioTheme.sky)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            // Exit IP Check
+            StudioSecondaryButton(
+                title: isCheckingExit ? "验真中" : "出口验真",
+                systemImage: "globe.asia.australia",
+                isDisabled: isCheckingExit || isBusy,
+                compact: true
+            ) {
+                Task { await viewModel.checkExitIP(for: mapping) }
+            }
+
+            // Copy Socks5 (BitBrowser 1-click paste)
+            StudioPrimaryButton(title: "复制 Socks5", systemImage: "doc.on.doc", compact: true) {
+                viewModel.copyBitBrowserProxy(for: mapping, scheme: "socks5")
+            }
+            .help("复制 \(mapping.socks5URL) 直接粘贴到比特浏览器「代理主机」框")
+
+            StudioSecondaryButton(title: "HTTP", compact: true) {
+                viewModel.copyBitBrowserProxy(for: mapping, scheme: "http")
+            }
+            .help("复制 \(mapping.httpURL)")
+
+            StudioIconButton(systemName: "pencil", tooltip: "修改端口号与备注", size: 26) {
+                editingPortMapping = mapping
+            }
+
+            Toggle("", isOn: Binding(
+                get: { mapping.enabled },
+                set: { newValue in
+                    Task { await viewModel.togglePortMapping(mapping, enabled: newValue) }
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(isBusy)
+
+            StudioIconButton(systemName: "trash", tooltip: "移除映射", hoverTint: StudioTheme.coral, size: 26) {
+                viewModel.deletePortMapping(mapping)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(StudioTheme.cardElevated(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(errMsg != nil ? StudioTheme.coral.opacity(0.42) : StudioTheme.hairline)
+        )
     }
 
     // MARK: - Search & Action Row (Translucent Adaptive Styling)
@@ -763,6 +979,38 @@ struct MihomoProxyManagerView: View {
                 StudioSecondaryButton(title: isTesting ? "测速中" : "测速", isDisabled: isTesting, compact: true) {
                     Task { await viewModel.testMihomoNodeDelay(source: source, nodeName: node.name) }
                 }
+            }
+
+            let existingMapping = viewModel.existingPortMapping(sourceId: source.id, nodeName: node.name)
+            if let existingMapping {
+                Button {
+                    viewModel.copyBitBrowserProxy(for: existingMapping, scheme: "socks5")
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(existingMapping.enabled ? StudioTheme.mint : StudioTheme.inkMuted)
+                            .frame(width: 5, height: 5)
+                        Text(":\(String(existingMapping.port))")
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .background(StudioTheme.sky.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(StudioTheme.sky.opacity(0.4)))
+                    .foregroundStyle(StudioTheme.sky)
+                }
+                .buttonStyle(.plain)
+                .help("已映射到本地端口 \(String(existingMapping.port))，点击复制 \(existingMapping.socks5URL)")
+            } else {
+                StudioSecondaryButton(
+                    title: "映射端口",
+                    systemImage: "arrow.left.arrow.right",
+                    isDisabled: !viewModel.mihomoStatus.isInstalled,
+                    compact: true
+                ) {
+                    Task { await viewModel.addOrStartPortMapping(source: source, nodeName: node.name) }
+                }
+                .help("分配固定本地 Socks5/HTTP 端口并复制地址给比特浏览器")
             }
 
             StudioSecondaryButton(title: "设为全局", compact: true) {
@@ -1480,5 +1728,77 @@ struct AssignMihomoNodeSheet: View {
         .padding(12)
         .frame(width: 340)
         .background(StudioTheme.surface)
+    }
+}
+
+// MARK: - Edit Fixed Local Port Mapping Sheet
+
+struct EditLocalPortMappingSheet: View {
+    @Bindable var viewModel: AppViewModel
+    let mapping: LocalProxyPortMapping
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var portText: String = ""
+    @State private var labelText: String = ""
+    @State private var errorMsg: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            StudioSheetHeader(
+                icon: "arrow.left.arrow.right.circle.fill",
+                title: "编辑本地端口映射",
+                subtitle: mapping.nodeName
+            ) { dismiss() }
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("本地固定端口（1024–65535）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                    StudioTextInput(placeholder: "例如 18001", text: $portText, monospaced: true)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("用途备注（选填，例如：比特窗口1 · 美国）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(StudioTheme.inkSecondary)
+                    StudioTextInput(placeholder: "选填备注...", text: $labelText)
+                }
+            }
+
+            if let errorMsg {
+                Text(errorMsg)
+                    .font(.caption)
+                    .foregroundStyle(StudioTheme.coral)
+            }
+
+            Divider().overlay(StudioTheme.hairline)
+
+            HStack {
+                Spacer()
+                StudioSecondaryButton(title: "取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                StudioPrimaryButton(title: "保存并应用", systemImage: "checkmark") {
+                    guard let parsed = UInt16(portText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                          parsed >= 1024 else {
+                        errorMsg = "请输入 1024–65535 之间的有效端口号"
+                        return
+                    }
+                    errorMsg = nil
+                    Task {
+                        await viewModel.updatePortMapping(mapping, newPort: parsed, newLabel: labelText)
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .background(StudioTheme.surface)
+        .onAppear {
+            portText = String(mapping.port)
+            labelText = mapping.label
+        }
     }
 }

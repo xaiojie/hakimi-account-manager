@@ -935,16 +935,65 @@ struct MainView: View {
             .padding(.vertical, 6)
             .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(StudioTheme.hairlineStrong.opacity(0.9)))
-            .frame(maxWidth: 250)
+            .frame(maxWidth: 230)
+
+            // Import & Export / Batch Export right beside search box
+            let selectedCount = viewModel.selectedAccountIds.count
+            HStack(spacing: 6) {
+                Button {
+                    viewModel.importAccountsFromFile()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 11))
+                        Text(selectedCount > 0 ? "批量导入" : "导入")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioTheme.hairline))
+                    .foregroundStyle(StudioTheme.inkPrimary)
+                }
+                .buttonStyle(.plain)
+                .help("从 JSON 文件导入或批量多选导入账号（自动合并并恢复关联 2FA）")
+
+                Button {
+                    viewModel.exportAccountsToFile(onlySelected: selectedCount > 0)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 11))
+                        Text(selectedCount > 0 ? "批量导出 (\(selectedCount))" : "导出")
+                            .font(.system(size: 11.5, weight: selectedCount > 0 ? .bold : .medium))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        selectedCount > 0
+                            ? AnyShapeStyle(StudioTheme.mint.opacity(0.18))
+                            : AnyShapeStyle(StudioTheme.cardSurface(opacity: cardAlpha)),
+                        in: RoundedRectangle(cornerRadius: 7)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(selectedCount > 0 ? StudioTheme.mint.opacity(0.45) : StudioTheme.hairline)
+                    )
+                    .foregroundStyle(selectedCount > 0 ? StudioTheme.mint : StudioTheme.inkPrimary)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.accounts.isEmpty)
+                .help(selectedCount > 0 ? "仅导出已勾选的 \(selectedCount) 个账号及关联 2FA" : "导出全部账号及关联 2FA 密钥为 JSON 文件")
+            }
 
             // Contextual Batch Controls
             if !viewModel.selectedAccountIds.isEmpty {
                 Button {
                     viewModel.showBatchProxySheet = true
                 } label: {
-                    Label("批量分配 Mihomo 节点 (\(viewModel.selectedAccountIds.count))", systemImage: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 11)
+                    Label("批量代理 (\(viewModel.selectedAccountIds.count))", systemImage: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 5.5)
                         .background(StudioTheme.solarGradient, in: Capsule())
                         .foregroundStyle(.black.opacity(0.9))
@@ -955,8 +1004,8 @@ struct MainView: View {
                     Task { await viewModel.refreshAllQuotas(onlySelected: true) }
                 } label: {
                     Text("批量刷新")
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 5.5)
                         .background(StudioTheme.surfaceElevated, in: Capsule())
                         .overlay(Capsule().stroke(StudioTheme.hairline))

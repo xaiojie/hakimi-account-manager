@@ -791,4 +791,76 @@ final class AntigravityCoreTests: XCTestCase {
         let fastestSibling = ProxyFailoverAdvisor.pickFastestHealthyNode(from: Array(candidates.prefix(2)))
         XCTAssertEqual(fastestSibling?.name, "美国03")
     }
+
+    func testFixedPortLocalProxyRouterBindConflictAndStop() throws {
+        let router = LocalProxyRouter()
+        defer { router.shutdownAll() }
+
+        let fixedPort: UInt16 = 48917
+        let bound = try router.ensureFixedPortEntry(
+            routeKey: "portmap:test-1",
+            fixedPort: fixedPort,
+            upstream: .directTarget,
+            upstreamLabel: "测试节点"
+        )
+        XCTAssertEqual(bound, fixedPort)
+        XCTAssertEqual(router.stats(for: "portmap:test-1")?.isListening, true)
+
+        // Same routeKey + same port hot-swaps cleanly
+        let reused = try router.ensureFixedPortEntry(
+            routeKey: "portmap:test-1",
+            fixedPort: fixedPort,
+            upstream: .directTarget,
+            upstreamLabel: "测试节点2"
+        )
+        XCTAssertEqual(reused, fixedPort)
+        XCTAssertEqual(router.stats(for: "portmap:test-1")?.upstreamLabel, "测试节点2")
+
+        // Different routeKey requesting the same fixedPort must fail cleanly instead of silently drifting
+        XCTAssertThrowsError(
+            try router.ensureFixedPortEntry(
+                routeKey: "portmap:test-2",
+                fixedPort: fixedPort,
+                upstream: .directTarget,
+                upstreamLabel: "冲突节点"
+            )
+        )
+
+        // Stopping route frees the fixed port for reuse
+        router.stopRoute(routeKey: "portmap:test-1")
+        XCTAssertNil(router.stats(for: "portmap:test-1"))
+
+        let rebound = try router.ensureFixedPortEntry(
+            routeKey: "portmap:test-2",
+            fixedPort: fixedPort,
+            upstream: .directTarget,
+            upstreamLabel: "重新绑定"
+        )
+        XCTAssertEqual(rebound, fixedPort)
+
+        let mapping = LocalProxyPortMapping(sourceId: UUID(), nodeName: "美国一", port: 18001, label: "比特窗口1")
+        XCTAssertEqual(mapping.socks5URL, "socks5://127.0.0.1:18001")
+        XCTAssertEqual(mapping.httpURL, "http://127.0.0.1:18001")
+    }
+
+    func testPortableAccountTransferBundleEncodeAndDecode() throws {
+        let token = TokenInfo(accessToken: "acc", refreshToken: "ref")
+        let a1 = AntigravityAccount(id: "id-1", email: "one@gmail.com", notes: "大号", token: token)
+        let a2 = AntigravityAccount(id: "id-2", email: "two@gmail.com", notes: "小号", token: token)
+        let tfa1 = TwoFactorEntry(issuer: "Google", label: "one@gmail.com", secret: "JBSWY3DPEHPK3PXP", linkedAccountId: "id-1")
+        let tfa2 = TwoFactorEntry(issuer: "Google", label: "other@gmail.com", secret: "GEZDGNBVGY3TQOJQ")
+
+        // Batch export only a1 -> should include tfa1 but NOT unrelated tfa2
+        let data = try AccountStore.encodeTransferBundle(accounts: [a1], twoFactorItems: [tfa1, tfa2])
+        let decoded = try AccountStore.decodeTransferBundle(from: data)
+        XCTAssertEqual(decoded.accounts.count, 1)
+        XCTAssertEqual(decoded.accounts.first?.email, "one@gmail.com")
+        XCTAssertEqual(decoded.twoFactorItems.count, 1)
+        XCTAssertEqual(decoded.twoFactorItems.first?.secret, "JBSWY3DPEHPK3PXP")
+
+        // Also supports decoding plain [AntigravityAccount] array
+        let plainData = try JSONEncoder().encode([a1, a2])
+        let decodedPlain = try AccountStore.decodeTransferBundle(from: plainData)
+        XCTAssertEqual(decodedPlain.accounts.count, 2)
+    }
 }

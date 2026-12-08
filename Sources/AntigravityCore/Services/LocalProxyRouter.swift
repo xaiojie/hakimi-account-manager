@@ -219,6 +219,73 @@ public final class LocalProxyRouter: @unchecked Sendable {
         return installedPort
     }
 
+    /// Ensures a fixed loopback port listener (`127.0.0.1:<fixedPort>`) is running for `routeKey`
+    /// (for BitBrowser / third-party apps that require a deterministic, unchanging SOCKS5/HTTP port).
+    @discardableResult
+    public func ensureFixedPortEntry(
+        routeKey: String,
+        fixedPort: UInt16,
+        upstream: ProxyRouterUpstream,
+        upstreamLabel: String
+    ) throws -> UInt16 {
+        guard fixedPort >= 1024 else {
+            throw LocalProxyRouterError.listenerStartFailed("端口号需在 1024–65535 之间")
+        }
+
+        // Reuse if already listening on the exact fixedPort; otherwise stop stale entry on old port
+        let staleEntry: RouteEntry? = lock.withLock {
+            guard let existing = entries[routeKey] else { return nil }
+            let sameAlive = existing.lock.withLock { () -> Bool in
+                if existing.isStopped { return false }
+                if existing.port == fixedPort {
+                    existing.upstream = upstream
+                    existing.upstreamLabel = upstreamLabel
+                    return true
+                }
+                return false
+            }
+            if sameAlive { return nil }
+            entries.removeValue(forKey: routeKey)
+            return existing
+        }
+        staleEntry?.stop()
+
+        if let existing = lock.withLock({ entries[routeKey] }), existing.port == fixedPort {
+            return fixedPort
+        }
+
+        let conflict = lock.withLock {
+            entries.values.contains { $0.routeKey != routeKey && $0.port == fixedPort }
+        }
+        if conflict {
+            throw LocalProxyRouterError.listenerStartFailed("本地端口 \(String(fixedPort)) 已被另一条映射占用，请换一个端口")
+        }
+
+        guard let listenFD = tryBindAndListen(port: fixedPort) else {
+            throw LocalProxyRouterError.listenerStartFailed("本地端口 \(String(fixedPort)) 已被其他程序占用，请更换端口")
+        }
+
+        let entry = RouteEntry(
+            routeKey: routeKey,
+            port: fixedPort,
+            listenFD: listenFD,
+            upstream: upstream,
+            upstreamLabel: upstreamLabel
+        )
+        lock.withLock {
+            entries[routeKey] = entry
+        }
+        DiagnosticLog.info("Router", "fixed-port listening route=\(routeKey) port=127.0.0.1:\(fixedPort) upstream=\(upstreamLabel)")
+        startAcceptLoop(for: entry)
+        return fixedPort
+    }
+
+    /// Stops and removes a single listening route without disturbing any other active tunnels.
+    public func stopRoute(routeKey: String) {
+        let removed = lock.withLock { entries.removeValue(forKey: routeKey) }
+        removed?.stop()
+    }
+
     /// Hot-updates upstream for an existing listening route (no-op if not yet started).
     public func updateUpstreamIfListening(
         routeKey: String,

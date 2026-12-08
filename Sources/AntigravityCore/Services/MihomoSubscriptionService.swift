@@ -27,7 +27,7 @@ public enum MihomoSubscriptionError: LocalizedError {
 /// Fetches & parses Mihomo subscriptions (Clash YAML, Base64 URI lists, raw proxy URIs,
 /// manual SOCKS5/HTTP nodes) and supports read-only import of Cockpit Tools subscriptions.
 public enum MihomoSubscriptionService {
-    private static let subscriptionUserAgent = "clash-verge/v2.2.3"
+    private static let subscriptionUserAgent = "mihomo/1.19.33"
 
     // MARK: - Import Pasted Input (Subscription URL / YAML / Node URIs)
 

@@ -2,6 +2,7 @@ import AntigravityCore
 import AppKit
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 public enum MainSection: String, CaseIterable, Identifiable {
     case accounts = "账号管理"
@@ -58,7 +59,7 @@ public final class AppViewModel {
     public var updateStatusText: String = ""
     public var updateError: String?
 
-    // Login Item, Exit IP & Failover State
+    // Login Item, Exit IP, Failover & Local Port Mapping State
     public var loginItemState: LoginItemState = LoginItemService.currentState()
     public var exitInfoByAccountId: [String: ProxyExitInfo] = [:]
     public var checkingExitAccountIds: Set<String> = []
@@ -66,6 +67,10 @@ public final class AppViewModel {
     public var isCheckingGlobalExit: Bool = false
     public var failoverSuggestion: ProxyFailoverSuggestion?
     public var isFindingFailover: Bool = false
+    public var busyPortMappingIds: Set<UUID> = []
+    public var exitInfoByMappingId: [UUID: ProxyExitInfo] = [:]
+    public var checkingExitMappingIds: Set<UUID> = []
+    public var portMappingErrorById: [UUID: String] = [:]
 
     // Mihomo Kernel & Subscription State
     public var mihomoStatus: MihomoEngineStatus = MihomoEngineStatus(isInstalled: false)
@@ -141,6 +146,12 @@ public final class AppViewModel {
                 return true
             }
             if stats.activeConnections > 0 {
+                return true
+            }
+        }
+        // Also protect active BitBrowser / third-party local port mappings
+        for mapping in settings.localPortMappings where mapping.enabled {
+            if portMappingStats(for: mapping)?.isListening == true {
                 return true
             }
         }
@@ -265,6 +276,7 @@ public final class AppViewModel {
         refreshLoginItemState()
         scheduleAutoRefreshIfNeeded()
         prewarmActiveTunnelIfNeeded()
+        startEnabledPortMappingsIfNeeded()
         startTelemetryMonitor()
     }
 
@@ -636,7 +648,15 @@ public final class AppViewModel {
         for idx in accounts.indices where accounts[idx].proxyConfig.mihomoSourceId == source.id {
             accounts[idx].proxyConfig = .followGlobal
         }
+        let removedMappings = settings.localPortMappings.filter { $0.sourceId == source.id }
+        for mapping in removedMappings {
+            LocalProxyRouter.shared.stopRoute(routeKey: portMappingRouteKey(for: mapping))
+            exitInfoByMappingId.removeValue(forKey: mapping.id)
+            portMappingErrorById.removeValue(forKey: mapping.id)
+        }
+        settings.localPortMappings.removeAll { $0.sourceId == source.id }
         persist()
+        liveTunnelVersion &+= 1
         showToast("已删除代理源「\(source.name)」")
     }
 
@@ -738,7 +758,8 @@ public final class AppViewModel {
     /// so running Antigravity windows seamlessly continue using their existing loopback port.
     private func hotRebindActiveRoutesIfNeeded() {
         let listeningKeys = Set(LocalProxyRouter.shared.allStats().map(\.routeKey))
-        guard !listeningKeys.isEmpty else { return }
+        let enabledMappings = settings.localPortMappings.filter(\.enabled)
+        guard !listeningKeys.isEmpty || !enabledMappings.isEmpty else { return }
         let snapshotAccounts = accounts
         Task {
             for account in snapshotAccounts where listeningKeys.contains(ProxyResolver.routeKey(for: account)) {
@@ -747,7 +768,216 @@ public final class AppViewModel {
             if listeningKeys.contains(ProxyResolver.globalRouteKey) {
                 _ = try? await resolveLiveProxy(for: nil)
             }
+            for mapping in enabledMappings {
+                await startPortMappingTunnel(mapping, silent: true)
+            }
             self.liveTunnelVersion &+= 1
+        }
+    }
+
+    // MARK: - Local Fixed-Port Proxy Mappings (BitBrowser / Third-Party SOCKS5 & HTTP)
+
+    public func portMappingRouteKey(for mapping: LocalProxyPortMapping) -> String {
+        "portmap:\(mapping.id.uuidString)"
+    }
+
+    public func portMappingStats(for mapping: LocalProxyPortMapping) -> ProxyRouteStats? {
+        _ = liveTunnelVersion
+        return LocalProxyRouter.shared.stats(for: portMappingRouteKey(for: mapping))
+    }
+
+    public func existingPortMapping(sourceId: UUID, nodeName: String) -> LocalProxyPortMapping? {
+        settings.localPortMappings.first { $0.sourceId == sourceId && $0.nodeName == nodeName }
+    }
+
+    public func nextAvailableMappingPort(startingAt startPort: UInt16 = 18001) -> UInt16 {
+        let used = Set(settings.localPortMappings.map(\.port))
+            .union(Set(LocalProxyRouter.shared.allStats().map(\.port)))
+        var candidate = max(UInt16(1024), startPort)
+        while used.contains(candidate) && candidate < 65000 {
+            candidate &+= 1
+        }
+        return candidate
+    }
+
+    private func startEnabledPortMappingsIfNeeded() {
+        let enabled = settings.localPortMappings.filter(\.enabled)
+        guard !enabled.isEmpty, mihomoStatus.isInstalled else { return }
+        Task {
+            for mapping in enabled {
+                await startPortMappingTunnel(mapping, silent: true)
+            }
+        }
+    }
+
+    private func startPortMappingTunnel(_ mapping: LocalProxyPortMapping, silent: Bool) async {
+        guard let binary = mihomoStatus.binaryPath, mihomoStatus.isInstalled else {
+            portMappingErrorById[mapping.id] = "请先安装 Mihomo 内核"
+            if !silent { showToast("请先安装 Mihomo 内核", isError: true) }
+            return
+        }
+        guard let source = settings.mihomoSources.first(where: { $0.id == mapping.sourceId }) else {
+            portMappingErrorById[mapping.id] = "所属订阅源已不存在"
+            if !silent { showToast("所属订阅源已不存在", isError: true) }
+            return
+        }
+        busyPortMappingIds.insert(mapping.id)
+        defer { busyPortMappingIds.remove(mapping.id) }
+
+        do {
+            _ = try await MihomoRuntimeService.shared.ensureFixedPortProxyURL(
+                source: source,
+                nodeName: mapping.nodeName,
+                binaryPath: binary,
+                routeKey: portMappingRouteKey(for: mapping),
+                fixedPort: mapping.port
+            )
+            portMappingErrorById.removeValue(forKey: mapping.id)
+            liveTunnelVersion &+= 1
+        } catch {
+            portMappingErrorById[mapping.id] = error.localizedDescription
+            if !silent {
+                showToast("启动端口 \(String(mapping.port)) 映射失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    public func addOrStartPortMapping(
+        source: MihomoProxySource,
+        nodeName: String,
+        preferredPort: UInt16? = nil,
+        label: String = ""
+    ) async {
+        guard mihomoStatus.isInstalled else {
+            showToast("请先在代理中心安装 Mihomo 内核", isError: true)
+            return
+        }
+
+        if let idx = settings.localPortMappings.firstIndex(where: { $0.sourceId == source.id && $0.nodeName == nodeName }) {
+            settings.localPortMappings[idx].enabled = true
+            let existing = settings.localPortMappings[idx]
+            persist()
+            await startPortMappingTunnel(existing, silent: false)
+            if portMappingErrorById[existing.id] == nil {
+                copyBitBrowserProxy(for: existing, scheme: "socks5")
+            }
+            return
+        }
+
+        let port = preferredPort ?? nextAvailableMappingPort()
+        let newMapping = LocalProxyPortMapping(
+            sourceId: source.id,
+            nodeName: nodeName,
+            port: port,
+            enabled: true,
+            label: label.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        settings.localPortMappings.append(newMapping)
+        persist()
+        await startPortMappingTunnel(newMapping, silent: false)
+        if portMappingErrorById[newMapping.id] == nil {
+            copyBitBrowserProxy(for: newMapping, scheme: "socks5")
+            showToast("已映射 \(nodeName) → 127.0.0.1:\(String(port))，并复制 Socks5 地址")
+        }
+    }
+
+    public func togglePortMapping(_ mapping: LocalProxyPortMapping, enabled: Bool) async {
+        guard let idx = settings.localPortMappings.firstIndex(where: { $0.id == mapping.id }) else { return }
+        settings.localPortMappings[idx].enabled = enabled
+        let updated = settings.localPortMappings[idx]
+        persist()
+
+        if enabled {
+            await startPortMappingTunnel(updated, silent: false)
+            if portMappingErrorById[updated.id] == nil {
+                showToast("已启动本地代理端口 127.0.0.1:\(String(updated.port))")
+            }
+        } else {
+            LocalProxyRouter.shared.stopRoute(routeKey: portMappingRouteKey(for: updated))
+            portMappingErrorById.removeValue(forKey: updated.id)
+            liveTunnelVersion &+= 1
+            showToast("已停用本地代理端口 127.0.0.1:\(String(updated.port))")
+        }
+    }
+
+    public func updatePortMapping(_ mapping: LocalProxyPortMapping, newPort: UInt16, newLabel: String) async {
+        guard newPort >= 1024 else {
+            showToast("端口号需在 1024–65535 之间", isError: true)
+            return
+        }
+        if settings.localPortMappings.contains(where: { $0.id != mapping.id && $0.port == newPort }) {
+            showToast("端口 \(String(newPort)) 已被另一条映射占用", isError: true)
+            return
+        }
+        guard let idx = settings.localPortMappings.firstIndex(where: { $0.id == mapping.id }) else { return }
+        let oldPort = settings.localPortMappings[idx].port
+        settings.localPortMappings[idx].port = newPort
+        settings.localPortMappings[idx].label = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updated = settings.localPortMappings[idx]
+        persist()
+
+        if updated.enabled {
+            if oldPort != newPort {
+                LocalProxyRouter.shared.stopRoute(routeKey: portMappingRouteKey(for: updated))
+            }
+            await startPortMappingTunnel(updated, silent: false)
+            if portMappingErrorById[updated.id] == nil {
+                showToast("已更新端口映射为 127.0.0.1:\(String(newPort))")
+            }
+        } else {
+            showToast("已保存端口映射设置")
+        }
+    }
+
+    public func deletePortMapping(_ mapping: LocalProxyPortMapping) {
+        LocalProxyRouter.shared.stopRoute(routeKey: portMappingRouteKey(for: mapping))
+        settings.localPortMappings.removeAll { $0.id == mapping.id }
+        exitInfoByMappingId.removeValue(forKey: mapping.id)
+        portMappingErrorById.removeValue(forKey: mapping.id)
+        persist()
+        liveTunnelVersion &+= 1
+        showToast("已移除端口映射 127.0.0.1:\(String(mapping.port))")
+    }
+
+    public func copyBitBrowserProxy(for mapping: LocalProxyPortMapping, scheme: String = "socks5") {
+        let value = scheme.lowercased() == "http" ? mapping.httpURL : mapping.socks5URL
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        showToast("已复制 \(value)（可直接粘贴至比特浏览器「代理主机」框）")
+    }
+
+    public func copyAllEnabledPortMappingsForBitBrowser() {
+        let active = settings.localPortMappings.filter(\.enabled)
+        guard !active.isEmpty else {
+            showToast("暂无已启用的本地端口映射", isError: true)
+            return
+        }
+        let text = active.map(\.socks5URL).joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        showToast("已批量复制 \(active.count) 条 Socks5 代理地址")
+    }
+
+    public func checkExitIP(for mapping: LocalProxyPortMapping) async {
+        guard !checkingExitMappingIds.contains(mapping.id) else { return }
+        checkingExitMappingIds.insert(mapping.id)
+        defer { checkingExitMappingIds.remove(mapping.id) }
+
+        if portMappingStats(for: mapping)?.isListening != true {
+            await startPortMappingTunnel(mapping, silent: false)
+        }
+        guard portMappingStats(for: mapping)?.isListening == true else { return }
+
+        do {
+            let info = try await ProxyExitCheckService.checkExitIP(proxy: .proxyURL(mapping.socks5URL))
+            exitInfoByMappingId[mapping.id] = info
+            if info.isRestrictedRegion {
+                showToast("⚠️ 端口 :\(String(mapping.port)) 出口 \(info.flagEmoji) \(info.localizedCountryName)（\(info.ip)）可能受限", isError: true)
+            } else {
+                showToast("端口 :\(String(mapping.port)) 出口验真：\(info.compactBadge)")
+            }
+        } catch {
+            showToast("端口 :\(String(mapping.port)) \(error.localizedDescription)", isError: true)
         }
     }
 
@@ -782,6 +1012,123 @@ public final class AppViewModel {
         )
         persist()
         showToast("已为 \(count) 个账号统一分配代理配置")
+    }
+
+    // MARK: - Portable Accounts Export & Import (Supports Selected Batch Export)
+
+    public func exportAccountsToFile(onlySelected: Bool) {
+        let targets: [AntigravityAccount]
+        if onlySelected && !selectedAccountIds.isEmpty {
+            targets = accounts.filter { selectedAccountIds.contains($0.id) }
+        } else {
+            targets = accounts
+        }
+        guard !targets.isEmpty else {
+            showToast("暂无可导出的账号", isError: true)
+            return
+        }
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmm"
+        let stamp = formatter.string(from: Date())
+        let defaultName = (onlySelected && !selectedAccountIds.isEmpty)
+            ? "hakimi-accounts-selected-\(targets.count)-\(stamp).json"
+            : "hakimi-accounts-all-\(targets.count)-\(stamp).json"
+
+        let panel = NSSavePanel()
+        panel.title = (onlySelected && !selectedAccountIds.isEmpty)
+            ? "批量导出已勾选的 \(targets.count) 个账号"
+            : "导出全部 \(targets.count) 个账号（含关联 2FA）"
+        panel.nameFieldStringValue = defaultName
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try AccountStore.encodeTransferBundle(
+                accounts: targets,
+                twoFactorItems: twoFactorItems
+            )
+            try data.write(to: url, options: [.atomic])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            let modeText = (onlySelected && !selectedAccountIds.isEmpty) ? "批量导出" : "导出"
+            showToast("已\(modeText) \(targets.count) 个账号至 \(url.lastPathComponent)")
+        } catch {
+            showToast("导出账号失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    public func importAccountsFromFile() {
+        let panel = NSOpenPanel()
+        panel.title = "导入账号 JSON 文件（支持多选批量导入）"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.json]
+
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+
+        var totalAdded = 0
+        var totalUpdated = 0
+        var total2FAAdded = 0
+        var errors: [String] = []
+
+        for fileURL in panel.urls {
+            do {
+                let data = try Data(contentsOf: fileURL)
+                let bundle = try AccountStore.decodeTransferBundle(from: data)
+
+                for incoming in bundle.accounts {
+                    if let idx = accounts.firstIndex(where: {
+                        $0.email.caseInsensitiveCompare(incoming.email) == .orderedSame
+                    }) {
+                        var existing = accounts[idx]
+                        existing.token = incoming.token
+                        if existing.notes == nil || existing.notes?.isEmpty == true { existing.notes = incoming.notes }
+                        if existing.tags.isEmpty { existing.tags = incoming.tags }
+                        if existing.name == nil { existing.name = incoming.name }
+                        if existing.avatarURL == nil { existing.avatarURL = incoming.avatarURL }
+                        if existing.quota == nil { existing.quota = incoming.quota }
+                        if existing.subscriptionTier == nil { existing.subscriptionTier = incoming.subscriptionTier }
+                        existing.disabled = incoming.disabled
+                        existing.disabledReason = incoming.disabledReason
+                        accounts[idx] = existing
+                        totalUpdated += 1
+                    } else {
+                        accounts.append(incoming)
+                        totalAdded += 1
+                    }
+                }
+
+                for var tfa in bundle.twoFactorItems {
+                    tfa.secret = TwoFactorService.normalizeBase32(tfa.secret)
+                    if let matchedAcc = accounts.first(where: { $0.email.caseInsensitiveCompare(tfa.label) == .orderedSame }) {
+                        tfa.linkedAccountId = matchedAcc.id
+                    }
+                    let exists = twoFactorItems.contains {
+                        $0.secret == tfa.secret && $0.label.caseInsensitiveCompare(tfa.label) == .orderedSame
+                    }
+                    if !exists {
+                        twoFactorItems.append(tfa)
+                        total2FAAdded += 1
+                    }
+                }
+            } catch {
+                errors.append("\(fileURL.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+
+        if totalAdded > 0 || totalUpdated > 0 || total2FAAdded > 0 {
+            persist()
+            Task { await self.syncMissingAvatars() }
+            let tfaHint = total2FAAdded > 0 ? "，2FA +\(total2FAAdded)" : ""
+            showToast("导入完成：新增 \(totalAdded) 个，更新 \(totalUpdated) 个账号\(tfaHint)")
+        } else if !errors.isEmpty {
+            showToast("导入失败：\(errors.first!)", isError: true)
+        } else {
+            showToast("所选文件中没有新的账号或 2FA 数据")
+        }
     }
 
     // MARK: - Import Accounts from Cockpit Tools

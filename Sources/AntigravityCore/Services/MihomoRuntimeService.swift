@@ -897,6 +897,30 @@ public final class MihomoRuntimeService: @unchecked Sendable {
         return "http://127.0.0.1:\(entryPort)"
     }
 
+    /// Starts (or reuses) a fixed-port local proxy (`127.0.0.1:<fixedPort>`, dual SOCKS5 + HTTP)
+    /// backed by `LocalProxyRouter` -> `MihomoUpstreamTunnel` for BitBrowser / third-party tools.
+    @discardableResult
+    public func ensureFixedPortProxyURL(
+        source: MihomoProxySource,
+        nodeName: String,
+        binaryPath: String,
+        routeKey: String,
+        fixedPort: UInt16
+    ) async throws -> String {
+        let upstream = try await ensureUpstreamTunnel(
+            source: source,
+            nodeName: nodeName,
+            binaryPath: binaryPath
+        )
+        let entryPort = try LocalProxyRouter.shared.ensureFixedPortEntry(
+            routeKey: routeKey,
+            fixedPort: fixedPort,
+            upstream: .mihomo(upstream),
+            upstreamLabel: "\(source.name) · \(nodeName)"
+        )
+        return "socks5://127.0.0.1:\(entryPort)"
+    }
+
     // MARK: - Native Mihomo Delay Test (Isolated from Active Tunnels!)
 
     public func testNodeDelay(

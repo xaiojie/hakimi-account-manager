@@ -464,6 +464,49 @@ public enum TerminalApp: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public struct LocalProxyPortMapping: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var sourceId: UUID
+    public var nodeName: String
+    public var port: UInt16
+    public var enabled: Bool
+    public var label: String
+
+    public init(
+        id: UUID = UUID(),
+        sourceId: UUID,
+        nodeName: String,
+        port: UInt16,
+        enabled: Bool = true,
+        label: String = ""
+    ) {
+        self.id = id
+        self.sourceId = sourceId
+        self.nodeName = nodeName
+        self.port = port
+        self.enabled = enabled
+        self.label = label
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        sourceId = try c.decode(UUID.self, forKey: .sourceId)
+        nodeName = try c.decode(String.self, forKey: .nodeName)
+        port = try c.decode(UInt16.self, forKey: .port)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+    }
+
+    public var socks5URL: String {
+        "socks5://127.0.0.1:\(String(port))"
+    }
+
+    public var httpURL: String {
+        "http://127.0.0.1:\(String(port))"
+    }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var desktopLaunchPath: String
     public var cliLaunchPath: String
@@ -487,6 +530,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var lowQuotaNotificationEnabled: Bool
     public var lowQuotaThresholdPercent: Int
     public var didMigrateDefaultAutoRefresh: Bool
+    public var localPortMappings: [LocalProxyPortMapping]
 
     public init(
         desktopLaunchPath: String = "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
@@ -510,7 +554,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         confirmQuitWhenProxyActive: Bool = true,
         lowQuotaNotificationEnabled: Bool = true,
         lowQuotaThresholdPercent: Int = 10,
-        didMigrateDefaultAutoRefresh: Bool = true
+        didMigrateDefaultAutoRefresh: Bool = true,
+        localPortMappings: [LocalProxyPortMapping] = []
     ) {
         self.desktopLaunchPath = desktopLaunchPath
         self.cliLaunchPath = cliLaunchPath
@@ -534,6 +579,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lowQuotaNotificationEnabled = lowQuotaNotificationEnabled
         self.lowQuotaThresholdPercent = lowQuotaThresholdPercent
         self.didMigrateDefaultAutoRefresh = didMigrateDefaultAutoRefresh
+        self.localPortMappings = localPortMappings
     }
 
     // Resilient decoding so existing v1 state.json migrates seamlessly
@@ -565,6 +611,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             autoRefreshMinutes = 15
             didMigrateDefaultAutoRefresh = true
         }
+        localPortMappings = try c.decodeIfPresent([LocalProxyPortMapping].self, forKey: .localPortMappings) ?? []
     }
 }
 

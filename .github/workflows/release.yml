@@ -153,10 +153,10 @@ jobs:
           npm install --no-audit --no-fund
           npm run build
 
-      - name: Run Rust unit tests
+      - name: Run Rust unit tests (release profile to share cache with Tauri build)
         working-directory: windows/src-tauri
         shell: pwsh
-        run: cargo test
+        run: cargo test --release
 
       - name: Build Tauri Windows installer (NSIS .exe)
         working-directory: windows
