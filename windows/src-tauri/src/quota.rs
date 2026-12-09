@@ -6,6 +6,7 @@ use crate::models::{
 };
 use crate::oauth;
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 pub struct QuotaFetchOutcome {
@@ -13,7 +14,64 @@ pub struct QuotaFetchOutcome {
     pub renewed_token: Option<TokenInfo>,
 }
 
-/// Fetches account quota via isolated `agy usage --json` profile (or falls back to refreshing token only if `agy` is missing).
+const QUOTA_STRIPPED_ENV_KEYS: &[&str] = &[
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "AGY_ADC_AUTH",
+    "GOOGLE_GEMINI_BASE_URL",
+    "CLOUD_CODE_URL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
+fn run_isolated_agy(
+    effective_cli: &str,
+    args: &[&str],
+    temp_root: &Path,
+    proxy: &ResolvedProxy,
+) -> Result<(bool, String, String), String> {
+    let mut cmd = Command::new(effective_cli);
+    cmd.args(args)
+        .current_dir(temp_root)
+        .env("HOME", temp_root)
+        .env("USERPROFILE", temp_root);
+
+    for k in QUOTA_STRIPPED_ENV_KEYS {
+        cmd.env_remove(k);
+    }
+    for (k, v) in launcher::proxy_env_pairs(proxy) {
+        if v.is_empty() {
+            cmd.env_remove(k);
+        } else {
+            cmd.env(k, v);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("执行 agy 命令失败: {e}"))?;
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    ))
+}
+
+/// Fetches account quota via isolated `agy usage --json` & best-effort `/credits` profile.
 pub async fn fetch_quota(
     account: &AntigravityAccount,
     cli_path: &str,
@@ -37,57 +95,71 @@ pub async fn fetch_quota(
 
     let payload_json = credentials::build_credential_payload_json(&working, true)?;
     let proxy_clone = proxy.clone();
+    let existing_tier = working.effective_tier();
 
-    let output = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let temp_root = std::env::temp_dir().join(format!("hakimi-quota-{}", uuid::Uuid::new_v4()));
-        let profile_dir = temp_root.join(".gemini").join("antigravity-cli");
-        fs::create_dir_all(&profile_dir).map_err(|e| format!("创建临时配额目录失败: {e}"))?;
-        let token_path = profile_dir.join("antigravity-oauth-token");
-        fs::write(&token_path, payload_json.as_bytes())
-            .map_err(|e| format!("写入临时凭据失败: {e}"))?;
+    let (usage_stdout, credits_opt) =
+        tokio::task::spawn_blocking(move || -> Result<(String, Option<i32>), String> {
+            let temp_root =
+                std::env::temp_dir().join(format!("hakimi-quota-{}", uuid::Uuid::new_v4()));
+            let profile_dir = temp_root.join(".gemini").join("antigravity-cli");
+            fs::create_dir_all(&profile_dir).map_err(|e| format!("创建临时配额目录失败: {e}"))?;
+            let token_path = profile_dir.join("antigravity-oauth-token");
+            fs::write(&token_path, payload_json.as_bytes())
+                .map_err(|e| format!("写入临时凭据失败: {e}"))?;
 
-        let mut cmd = Command::new(&effective_cli);
-        cmd.args(["usage", "--json"])
-            .env("HOME", &temp_root)
-            .env("USERPROFILE", &temp_root);
+            let usage_res = run_isolated_agy(&effective_cli, &["usage", "--json"], &temp_root, &proxy_clone);
+            let credits_res = run_isolated_agy(
+                &effective_cli,
+                &["-p", "/credits", "--output-format", "json", "--print-timeout", "10s"],
+                &temp_root,
+                &proxy_clone,
+            );
+            let _ = fs::remove_dir_all(&temp_root);
 
-        for (k, v) in launcher::proxy_env_pairs(&proxy_clone) {
-            if v.is_empty() {
-                cmd.env_remove(k);
-            } else {
-                cmd.env(k, v);
+            let (ok, stdout, stderr) = usage_res?;
+            if !ok && stdout.trim().is_empty() {
+                return Err(format!(
+                    "agy usage 返回异常: {}",
+                    stderr.trim().chars().take(240).collect::<String>()
+                ));
             }
-        }
+            let credits = credits_res
+                .ok()
+                .and_then(|(c_ok, c_out, _)| if c_ok { parse_agy_credits_json(&c_out) } else { None });
+            Ok((stdout, credits))
+        })
+        .await
+        .map_err(|e| format!("配额任务异常: {e}"))??;
 
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let res = cmd.output();
-        let _ = fs::remove_dir_all(&temp_root);
-
-        let out = res.map_err(|e| format!("执行 agy usage 失败: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-        if !out.status.success() && stdout.trim().is_empty() {
-            return Err(format!(
-                "agy usage 返回异常: {}",
-                stderr.trim().chars().take(240).collect::<String>()
-            ));
-        }
-        Ok(stdout)
-    })
-    .await
-    .map_err(|e| format!("配额任务异常: {e}"))??;
-
-    let snapshot = parse_agy_usage_json(&output)?;
+    let mut snapshot = parse_agy_usage_json(&usage_stdout)?;
+    if snapshot.credits_remaining.is_none() {
+        snapshot.credits_remaining = credits_opt;
+    }
+    if snapshot.subscription_tier.is_none() {
+        snapshot.subscription_tier = existing_tier;
+    }
     Ok(QuotaFetchOutcome {
         quota: snapshot,
         renewed_token: renewed,
     })
+}
+
+pub fn parse_agy_credits_json(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim();
+    let start = trimmed.find('{')?;
+    let val: serde_json::Value = serde_json::from_str(&trimmed[start..]).ok()?;
+    if val.get("status").and_then(|v| v.as_str()) != Some("SUCCESS") {
+        return None;
+    }
+    val.get("command")
+        .and_then(|c| c.get("data"))
+        .and_then(|d| {
+            d.get("remaining_credits")
+                .or_else(|| d.get("remainingCredits"))
+                .or_else(|| d.get("credits"))
+        })
+        .and_then(|v| v.as_i64())
+        .map(|c| c as i32)
 }
 
 pub fn parse_agy_usage_json(raw: &str) -> Result<QuotaSnapshot, String> {
@@ -101,12 +173,30 @@ pub fn parse_agy_usage_json(raw: &str) -> Result<QuotaSnapshot, String> {
     let val: serde_json::Value =
         serde_json::from_str(json_slice).map_err(|e| format!("解析配额 JSON 失败: {e}"))?;
 
+    // Check explicit error status from agy envelope
+    if let Some(status) = val.get("status").and_then(|v| v.as_str()) {
+        if status != "SUCCESS" {
+            let err_msg = val
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("agy usage 返回非 SUCCESS 状态");
+            return Err(err_msg.to_string());
+        }
+    }
+
+    // Real agy CLI envelope: { "status": "SUCCESS", "command": { "name": "/usage", "data": { "groups": [...] } } }
+    let data_root = val
+        .get("command")
+        .and_then(|c| c.get("data"))
+        .unwrap_or(&val);
+
     let mut groups: Vec<QuotaGroup> = Vec::new();
 
-    if let Some(arr) = val
+    if let Some(arr) = data_root
         .get("groups")
-        .or_else(|| val.get("quotaGroups"))
-        .or_else(|| val.get("models"))
+        .or_else(|| data_root.get("quotaGroups"))
+        .or_else(|| data_root.get("models"))
+        .or_else(|| val.get("groups"))
         .and_then(|v| v.as_array())
     {
         for g in arr {
@@ -117,12 +207,19 @@ pub fn parse_agy_usage_json(raw: &str) -> Result<QuotaSnapshot, String> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("Model")
                 .to_string();
+            let description = g
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
             let mut buckets = Vec::new();
             if let Some(b_arr) = g.get("buckets").and_then(|v| v.as_array()) {
                 for (idx, b) in b_arr.iter().enumerate() {
+                    if b.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+                        continue;
+                    }
                     let frac = b
-                        .get("remainingFraction")
-                        .or_else(|| b.get("remaining_fraction"))
+                        .get("remaining_fraction")
+                        .or_else(|| b.get("remainingFraction"))
                         .and_then(|v| v.as_f64())
                         .unwrap_or_else(|| {
                             b.get("percentage")
@@ -143,50 +240,56 @@ pub fn parse_agy_usage_json(raw: &str) -> Result<QuotaSnapshot, String> {
                         .unwrap_or(if idx == 0 { "weekly" } else { "5h" })
                         .to_string();
                     let reset_time = b
-                        .get("resetTime")
-                        .or_else(|| b.get("reset_time"))
+                        .get("reset_time")
+                        .or_else(|| b.get("resetTime"))
                         .and_then(|v| v.as_str())
                         .map(ToString::to_string);
+                    let display_name = b
+                        .get("name")
+                        .or_else(|| b.get("displayName"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("{name} {window}"));
                     buckets.push(QuotaBucket {
                         id: b
                             .get("id")
                             .and_then(|v| v.as_str())
                             .map(ToString::to_string)
                             .unwrap_or_else(|| format!("{name}-{window}-{idx}")),
-                        display_name: b
-                            .get("displayName")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&name)
-                            .to_string(),
+                        display_name,
                         window,
                         percentage: pct,
                         remaining_fraction: frac,
                         reset_time,
-                        is_exhausted: pct <= 0,
+                        is_exhausted: frac <= 0.0001 || pct <= 0,
                     });
                 }
             }
             if !buckets.is_empty() {
                 groups.push(QuotaGroup {
                     name,
-                    description: None,
+                    description,
                     buckets,
                 });
             }
         }
     }
 
-    let credits = val
+    let credits = data_root
         .get("creditsRemaining")
-        .or_else(|| val.get("credits_remaining"))
+        .or_else(|| data_root.get("credits_remaining"))
+        .or_else(|| data_root.get("remaining_credits"))
+        .or_else(|| val.get("creditsRemaining"))
         .or_else(|| val.get("credits"))
         .and_then(|v| v.as_i64())
         .map(|c| c as i32);
 
-    let tier = val
+    let tier = data_root
         .get("subscriptionTier")
-        .or_else(|| val.get("subscription_tier"))
-        .or_else(|| val.get("tier"))
+        .or_else(|| data_root.get("subscription_tier"))
+        .or_else(|| data_root.get("tier"))
+        .or_else(|| val.get("subscriptionTier"))
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
 

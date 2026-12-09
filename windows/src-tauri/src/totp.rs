@@ -97,6 +97,62 @@ pub fn generate_totp(entry: &TwoFactorEntry, now_secs: u64) -> Option<TwoFactorC
     })
 }
 
+pub fn preview_totp(secret: &str, digits: u32, period: u64, algorithm: &str) -> Option<TwoFactorCode> {
+    let norm = normalize_base32(secret);
+    if norm.is_empty() {
+        return None;
+    }
+    let temp = TwoFactorEntry {
+        id: "preview".to_string(),
+        issuer: "Preview".to_string(),
+        label: "preview".to_string(),
+        secret: norm,
+        digits,
+        period,
+        algorithm: algorithm.to_string(),
+        linked_account_id: None,
+        notes: None,
+        created_at: 0,
+    };
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    generate_totp(&temp, now)
+}
+
+pub fn export_otpauth_uri(entry: &TwoFactorEntry) -> String {
+    let issuer_clean = entry.issuer.trim();
+    let label_clean = entry.label.trim();
+    let label_part = if issuer_clean.is_empty() {
+        label_clean.to_string()
+    } else {
+        format!("{issuer_clean}:{label_clean}")
+    };
+    let encoded_label: String = url::form_urlencoded::byte_serialize(label_part.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    let mut uri = format!(
+        "otpauth://totp/{}?secret={}",
+        encoded_label,
+        normalize_base32(&entry.secret)
+    );
+    if !issuer_clean.is_empty() {
+        let enc_iss: String = url::form_urlencoded::byte_serialize(issuer_clean.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20");
+        uri.push_str(&format!("&issuer={enc_iss}"));
+    }
+    let algo = entry.algorithm.to_uppercase();
+    if !algo.is_empty() && algo != "SHA1" {
+        uri.push_str(&format!("&algorithm={algo}"));
+    }
+    if entry.digits != 6 {
+        uri.push_str(&format!("&digits={}", entry.digits));
+    }
+    if entry.period != 30 {
+        uri.push_str(&format!("&period={}", entry.period));
+    }
+    uri
+}
+
 pub fn parse_import_input(
     raw: &str,
     default_issuer: &str,

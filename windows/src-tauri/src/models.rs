@@ -95,6 +95,30 @@ pub struct SubscriptionTrafficUsage {
     pub expire_timestamp: Option<i64>,
 }
 
+impl SubscriptionTrafficUsage {
+    pub fn used_bytes(&self) -> u64 {
+        self.upload_bytes.saturating_add(self.download_bytes)
+    }
+
+    pub fn format_gb(bytes: u64) -> String {
+        let gb = (bytes as f64) / (1024.0 * 1024.0 * 1024.0);
+        format!("{gb:.2} GB")
+    }
+
+    pub fn formatted_usage_text(&self) -> Option<String> {
+        let used = self.used_bytes();
+        if self.total_bytes == 0 && used == 0 {
+            return None;
+        }
+        let used_str = Self::format_gb(used);
+        if self.total_bytes > 0 {
+            Some(format!("机场总用 {used_str} / {}", Self::format_gb(self.total_bytes)))
+        } else {
+            Some(format!("机场总用 {used_str}"))
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MihomoNode {
@@ -154,6 +178,8 @@ pub struct MihomoProxySource {
     #[serde(default)]
     pub usage: Option<SubscriptionTrafficUsage>,
     #[serde(default)]
+    pub app_tracked_bytes: u64,
+    #[serde(default)]
     pub updated_at: i64,
     #[serde(default)]
     pub last_error: Option<String>,
@@ -164,6 +190,15 @@ fn default_source_kind() -> String {
 }
 
 impl MihomoProxySource {
+    pub fn formatted_app_usage_text(&self) -> String {
+        let used_str = SubscriptionTrafficUsage::format_gb(self.app_tracked_bytes);
+        if let Some(total) = self.usage.as_ref().map(|u| u.total_bytes).filter(|&t| t > 0) {
+            format!("本工具/agy 已用 {used_str} / {}", SubscriptionTrafficUsage::format_gb(total))
+        } else {
+            format!("本工具/agy 已用 {used_str}")
+        }
+    }
+
     pub fn leaf_nodes(&self) -> Vec<&MihomoNode> {
         self.nodes
             .iter()
@@ -290,6 +325,50 @@ fn default_algo() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalProxyPortMapping {
+    pub id: String,
+    pub source_id: String,
+    pub node_name: String,
+    pub port: u16,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub label: String,
+}
+
+impl LocalProxyPortMapping {
+    pub fn route_key(&self) -> String {
+        format!("portmap:{}", self.id)
+    }
+
+    pub fn socks5_url(&self) -> String {
+        format!("socks5://127.0.0.1:{}", self.port)
+    }
+
+    pub fn http_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountTransferBundle {
+    #[serde(default = "default_bundle_format")]
+    pub format: String,
+    #[serde(default)]
+    pub exported_at: i64,
+    #[serde(default)]
+    pub accounts: Vec<AntigravityAccount>,
+    #[serde(default)]
+    pub two_factor_items: Vec<TwoFactorEntry>,
+}
+
+fn default_bundle_format() -> String {
+    "hakimi-accounts-v1".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]
     pub desktop_launch_path: String,
@@ -331,6 +410,8 @@ pub struct AppSettings {
     pub low_quota_notification_enabled: bool,
     #[serde(default = "default_threshold")]
     pub low_quota_threshold_percent: i32,
+    #[serde(default)]
+    pub local_port_mappings: Vec<LocalProxyPortMapping>,
 }
 
 fn default_client() -> String {
@@ -378,6 +459,7 @@ impl Default for AppSettings {
             confirm_quit_when_proxy_active: true,
             low_quota_notification_enabled: true,
             low_quota_threshold_percent: 10,
+            local_port_mappings: Vec::new(),
         }
     }
 }
@@ -431,6 +513,8 @@ pub struct ProxyRouteStats {
     pub upstream_label: String,
     pub total_connections: u64,
     pub active_connections: u64,
+    #[serde(default)]
+    pub bytes_transferred: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -482,7 +566,9 @@ pub struct InstalledPlugin {
     pub description: Option<String>,
     pub directory_path: String,
     pub enabled: bool,
+    pub repository_url: Option<String>,
     pub sidecar_count: usize,
+    pub sidecar_keys: Vec<String>,
     pub has_uninstaller: bool,
 }
 

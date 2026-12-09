@@ -17,6 +17,7 @@ use std::sync::Mutex;
 pub const PINNED_MIHOMO_VERSION: &str = "1.19.33";
 
 struct RunningTunnel {
+    config_hash: u64,
     child: Child,
     mixed_port: u16,
     controller_port: u16,
@@ -52,15 +53,17 @@ pub fn detect_engine_status(custom_path: &str) -> MihomoEngineStatus {
 
     // Reuse Cockpit Tools already-installed mihomo engine if present
     if let Some(home) = dirs::home_dir() {
-        let cockpit_dir = home.join(".antigravity_cockpit").join("proxy-engine");
-        if let Ok(entries) = fs::read_dir(cockpit_dir) {
-            for e in entries.flatten() {
-                #[cfg(target_os = "windows")]
-                let bin = e.path().join("mihomo.exe");
-                #[cfg(not(target_os = "windows"))]
-                let bin = e.path().join("mihomo");
-                if bin.is_file() {
-                    candidates.push((bin, "复用本机已安装内核"));
+        for folder in [".antigravity_cockpit", ".cockpit_tools"] {
+            let cockpit_dir = home.join(folder).join("proxy-engine");
+            if let Ok(entries) = fs::read_dir(cockpit_dir) {
+                for e in entries.flatten() {
+                    #[cfg(target_os = "windows")]
+                    let bin = e.path().join("mihomo.exe");
+                    #[cfg(not(target_os = "windows"))]
+                    let bin = e.path().join("mihomo");
+                    if bin.is_file() {
+                        candidates.push((bin, "复用本机已安装内核"));
+                    }
                 }
             }
         }
@@ -174,6 +177,53 @@ pub async fn download_official_kernel(proxy: &ResolvedProxy) -> Result<MihomoEng
     Ok(detect_engine_status(""))
 }
 
+pub fn import_local_kernel(source_path: &str) -> Result<MihomoEngineStatus, String> {
+    let src = Path::new(source_path.trim());
+    if !src.is_file() {
+        return Err("所选 Mihomo 内核文件不存在".to_string());
+    }
+    let dir = managed_mihomo_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建内核目录失败: {e}"))?;
+    let dest = managed_mihomo_binary();
+
+    let lower = src.to_string_lossy().to_lowercase();
+    if lower.ends_with(".zip") {
+        let bytes = fs::read(src).map_err(|e| format!("读取压缩包失败: {e}"))?;
+        let reader = std::io::Cursor::new(bytes);
+        let mut archive =
+            zip::ZipArchive::new(reader).map_err(|e| format!("解析 Mihomo zip 失败: {e}"))?;
+        let mut extracted = false;
+        for i in 0..archive.len() {
+            let mut file = archive
+                .by_index(i)
+                .map_err(|e| format!("读取 zip 条目失败: {e}"))?;
+            if file.name().to_lowercase().ends_with(".exe") {
+                let mut buf = Vec::new();
+                file.read_to_end(&mut buf)
+                    .map_err(|e| format!("解压 mihomo.exe 失败: {e}"))?;
+                fs::write(&dest, &buf).map_err(|e| format!("写入 mihomo.exe 失败: {e}"))?;
+                extracted = true;
+                break;
+            }
+        }
+        if !extracted {
+            return Err("所选 zip 压缩包中未找到 mihomo.exe".to_string());
+        }
+    } else if lower.ends_with(".gz") {
+        let bytes = fs::read(src).map_err(|e| format!("读取压缩包失败: {e}"))?;
+        let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
+        let mut out = Vec::new();
+        decoder
+            .read_to_end(&mut out)
+            .map_err(|e| format!("解压 gz 失败: {e}"))?;
+        fs::write(&dest, &out).map_err(|e| format!("写入 Mihomo 内核失败: {e}"))?;
+    } else {
+        fs::copy(src, &dest).map_err(|e| format!("复制 Mihomo 可执行文件失败: {e}"))?;
+    }
+
+    Ok(detect_engine_status(""))
+}
+
 /// Fetches a Clash/Mihomo YAML/JSON subscription URL and parses proxies, groups, and traffic headers.
 pub async fn fetch_subscription(
     url_str: &str,
@@ -238,6 +288,7 @@ pub async fn fetch_subscription(
         config_is_json: is_json,
         nodes,
         usage,
+        app_tracked_bytes: 0,
         updated_at: chrono::Utc::now().timestamp(),
         last_error: None,
     })
@@ -263,6 +314,7 @@ pub fn parse_manual_yaml_source(
         config_is_json: is_json,
         nodes,
         usage: None,
+        app_tracked_bytes: 0,
         updated_at: chrono::Utc::now().timestamp(),
         last_error: None,
     })
@@ -398,17 +450,37 @@ fn allocate_free_port() -> Result<u16, String> {
     Ok(l.local_addr().map_err(|e| e.to_string())?.port())
 }
 
-fn build_normalized_mihomo_config(
+fn fnv1a_hash(text: &str) -> u64 {
+    let mut h: u64 = 14695981039346656037;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
+pub fn build_normalized_mihomo_config(
     source: &MihomoProxySource,
     target_node: &str,
     mixed_port: u16,
     controller_port: u16,
     secret: &str,
 ) -> Result<String, String> {
-    let mut root: serde_yaml::Mapping = serde_yaml::from_str(&source.raw_config_text)
-        .map_err(|e| format!("解析订阅 YAML 失败: {e}"))?;
+    let mut root: serde_yaml::Mapping = if source.config_is_json
+        || source.raw_config_text.trim_start().starts_with('{')
+    {
+        let j: serde_json::Value = serde_json::from_str(source.raw_config_text.trim())
+            .map_err(|e| format!("解析订阅 JSON 失败: {e}"))?;
+        let y = serde_yaml::to_value(j).map_err(|e| format!("转换订阅配置失败: {e}"))?;
+        y.as_mapping()
+            .cloned()
+            .ok_or_else(|| "订阅 JSON 根节点不是对象".to_string())?
+    } else {
+        serde_yaml::from_str(&source.raw_config_text)
+            .map_err(|e| format!("解析订阅 YAML 失败: {e}"))?
+    };
 
-    // Remove conflicting listener keys
+    // Strip conflicting listener / DNS / sniffer / control / CFW keys (1:1 parity with macOS MihomoRuntimeService)
     for key in [
         "port",
         "socks-port",
@@ -417,17 +489,41 @@ fn build_normalized_mihomo_config(
         "mixed-port",
         "tun",
         "listeners",
+        "tunnels",
         "external-controller",
         "external-controller-tls",
-        "secret",
+        "external-controller-unix",
+        "external-controller-pipe",
         "external-ui",
+        "external-ui-url",
+        "external-ui-name",
+        "secret",
+        "authentication",
+        "skip-auth-prefixes",
         "rules",
         "rule-providers",
+        "sub-rules",
         "mode",
         "allow-lan",
         "bind-address",
         "log-level",
         "ipv6",
+        "tcp-concurrent",
+        "find-process-mode",
+        "geo-auto-update",
+        "geodata-mode",
+        "geox-url",
+        "profile",
+        "sniffer",
+        "dns",
+        "iptables",
+        "ebpf",
+        "script",
+        "experimental",
+        "cfw-conn-break-strategy",
+        "cfw-latency-timeout",
+        "cfw-latency-url",
+        "unified-delay",
     ] {
         root.remove(serde_yaml::Value::String(key.to_string()));
     }
@@ -437,32 +533,70 @@ fn build_normalized_mihomo_config(
     root.insert("bind-address".into(), serde_yaml::Value::from("127.0.0.1"));
     root.insert("mode".into(), serde_yaml::Value::from("rule"));
     root.insert("log-level".into(), serde_yaml::Value::from("warning"));
-    root.insert("ipv6".into(), serde_yaml::Value::from(false));
+    root.insert("ipv6".into(), serde_yaml::Value::from(true));
+    root.insert("tcp-concurrent".into(), serde_yaml::Value::from(true));
+    root.insert("find-process-mode".into(), serde_yaml::Value::from("off"));
+    root.insert("geo-auto-update".into(), serde_yaml::Value::from(false));
     root.insert(
         "external-controller".into(),
         serde_yaml::Value::from(format!("127.0.0.1:{controller_port}")),
     );
     root.insert("secret".into(), serde_yaml::Value::from(secret));
 
-    // Self-contained DoH DNS (zero GeoSite.dat downloads)
+    let profile_yaml: serde_yaml::Value =
+        serde_yaml::from_str("store-selected: false\nstore-fake-ip: false\n").unwrap();
+    root.insert("profile".into(), profile_yaml);
+    let disabled_yaml: serde_yaml::Value = serde_yaml::from_str("enable: false\n").unwrap();
+    root.insert("tun".into(), disabled_yaml.clone());
+    root.insert("sniffer".into(), disabled_yaml);
+
+    // Self-contained IP-based DoH DNS (zero GeoSite downloads, zero CN-blocked 1.1.1.1 timeouts, 1:1 with macOS)
     let dns_yaml: serde_yaml::Value = serde_yaml::from_str(
         r#"
 enable: true
-ipv6: false
-enhanced-mode: normal
-default-nameserver: [223.5.5.5, 119.29.29.29, 1.1.1.1]
-nameserver: [https://dns.alidns.com/dns-query, https://doh.pub/dns-query, https://1.1.1.1/dns-query]
+ipv6: true
+enhanced-mode: redir-host
+use-hosts: true
+use-system-hosts: true
+default-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+nameserver:
+  - "https://223.5.5.5/dns-query"
+  - "https://1.12.12.12/dns-query"
+  - 223.5.5.5
+  - 119.29.29.29
+proxy-server-nameserver:
+  - "https://223.5.5.5/dns-query"
+  - "https://1.12.12.12/dns-query"
+  - 223.5.5.5
+  - 119.29.29.29
 "#,
     )
     .unwrap();
     root.insert("dns".into(), dns_yaml);
 
-    // Ensure dedicated AGY_EXIT selector group pointing to target_node
-    let mut groups_seq = root
-        .get(&serde_yaml::Value::String("proxy-groups".to_string()))
-        .and_then(|v| v.as_sequence())
-        .cloned()
-        .unwrap_or_default();
+    let target_is_group = source
+        .nodes
+        .iter()
+        .find(|n| n.name == target_node)
+        .map(|n| n.is_group)
+        .unwrap_or(false);
+    let has_providers = root
+        .get(&serde_yaml::Value::String("proxy-providers".to_string()))
+        .and_then(|v| v.as_mapping())
+        .map(|m| !m.is_empty())
+        .unwrap_or(false);
+
+    // Strip noisy background url-test / fallback groups when routing directly to a leaf node
+    let mut groups_seq = if target_is_group || has_providers {
+        root.get(&serde_yaml::Value::String("proxy-groups".to_string()))
+            .and_then(|v| v.as_sequence())
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     groups_seq.retain(|g| g.get("name").and_then(|v| v.as_str()) != Some("AGY_EXIT"));
 
     let mut exit_group = serde_yaml::Mapping::new();
@@ -480,11 +614,40 @@ nameserver: [https://dns.alidns.com/dns-query, https://doh.pub/dns-query, https:
 
     root.insert(
         "rules".into(),
-        serde_yaml::Value::Sequence(vec![serde_yaml::Value::from("MATCH,AGY_EXIT")]),
+        serde_yaml::Value::Sequence(vec![
+            serde_yaml::Value::from("DOMAIN,localhost,DIRECT"),
+            serde_yaml::Value::from("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"),
+            serde_yaml::Value::from("IP-CIDR6,::1/128,DIRECT,no-resolve"),
+            serde_yaml::Value::from("MATCH,AGY_EXIT"),
+        ]),
     );
 
     serde_yaml::to_string(&serde_yaml::Value::Mapping(root))
         .map_err(|e| format!("生成 Mihomo 运行配置失败: {e}"))
+}
+
+async fn verify_socks5_ready(port: u16) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(Ok(mut stream)) = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    else {
+        return false;
+    };
+    if stream.write_all(&[0x05, 0x01, 0x00]).await.is_err() {
+        return false;
+    }
+    let mut reply = [0u8; 2];
+    matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            stream.read_exact(&mut reply),
+        )
+        .await,
+        Ok(Ok(_)) if reply[0] == 0x05 && reply[1] == 0x00
+    )
 }
 
 pub async fn ensure_tunnel_for_node(
@@ -497,11 +660,14 @@ pub async fn ensure_tunnel_for_node(
     }
 
     let key = format!("{}::{}", source.id, node_name);
+    let desired_hash = fnv1a_hash(&format!("{}\n{}", source.raw_config_text, node_name));
     if let Ok(mut map) = TUNNELS.lock() {
         if let Some(existing) = map.get_mut(&key) {
-            if matches!(existing.child.try_wait(), Ok(None)) {
+            if existing.config_hash == desired_hash && matches!(existing.child.try_wait(), Ok(None)) {
                 return Ok(existing.mixed_port);
             }
+            let _ = existing.child.kill();
+            let _ = existing.child.wait();
             let _ = fs::remove_dir_all(&existing.runtime_dir);
             map.remove(&key);
         }
@@ -538,17 +704,14 @@ pub async fn ensure_tunnel_for_node(
         .spawn()
         .map_err(|e| format!("启动 Mihomo 内核失败: {e}"))?;
 
-    // Wait for mixed_port TCP readiness (up to 6 seconds)
+    // Wait for mixed_port real SOCKS5 greeting readiness (up to 6 seconds)
     let mut ready = false;
     for _ in 0..40 {
         if let Ok(Some(status)) = child.try_wait() {
             let _ = fs::remove_dir_all(&runtime_dir);
             return Err(format!("Mihomo 进程提前退出 ({status})，请检查订阅配置"));
         }
-        if tokio::net::TcpStream::connect(("127.0.0.1", mixed_port))
-            .await
-            .is_ok()
-        {
+        if verify_socks5_ready(mixed_port).await {
             ready = true;
             break;
         }
@@ -566,6 +729,7 @@ pub async fn ensure_tunnel_for_node(
         map.insert(
             key,
             RunningTunnel {
+                config_hash: desired_hash,
                 child,
                 mixed_port,
                 controller_port,
@@ -661,7 +825,17 @@ pub async fn resolve_live_proxy(
         "direct" => Ok(ResolvedProxy::Direct),
         "custom" => {
             if let Some(u) = cfg.custom_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Ok(ResolvedProxy::ProxyUrl(u.to_string()))
+                let normalized = normalize_proxy_url(u);
+                if let Some(upstream) =
+                    RouteUpstream::from_proxy_url(&normalized, redacted_proxy_label(&normalized))
+                {
+                    if let Ok(stable_port) = proxy_router::ensure_route(&route_key, upstream).await {
+                        return Ok(ResolvedProxy::ProxyUrl(format!(
+                            "http://127.0.0.1:{stable_port}"
+                        )));
+                    }
+                }
+                Ok(ResolvedProxy::ProxyUrl(normalized))
             } else {
                 Ok(ResolvedProxy::FollowSystem)
             }
@@ -688,13 +862,39 @@ pub async fn resolve_live_proxy(
                 }
             }
             if !settings.global_proxy_url.trim().is_empty() {
-                return Ok(ResolvedProxy::ProxyUrl(
-                    settings.global_proxy_url.trim().to_string(),
-                ));
+                let normalized = normalize_proxy_url(settings.global_proxy_url.trim());
+                if let Some(upstream) =
+                    RouteUpstream::from_proxy_url(&normalized, redacted_proxy_label(&normalized))
+                {
+                    if let Ok(stable_port) = proxy_router::ensure_route(&route_key, upstream).await {
+                        return Ok(ResolvedProxy::ProxyUrl(format!(
+                            "http://127.0.0.1:{stable_port}"
+                        )));
+                    }
+                }
+                return Ok(ResolvedProxy::ProxyUrl(normalized));
             }
             Ok(ResolvedProxy::FollowSystem)
         }
     }
+}
+
+fn normalize_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+fn redacted_proxy_label(raw: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(raw) {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        return parsed.to_string().trim_end_matches('/').to_string();
+    }
+    raw.to_string()
 }
 
 async fn resolve_mihomo_route(
@@ -716,17 +916,41 @@ async fn resolve_mihomo_route(
     let mixed_port = ensure_tunnel_for_node(source, node_name, bin).await?;
     let stable_port = proxy_router::ensure_route(
         route_key,
-        RouteUpstream {
-            host: "127.0.0.1".to_string(),
-            port: mixed_port,
-            label: format!("{} · {}", source.name, node_name),
-        },
+        RouteUpstream::mihomo_mixed(
+            mixed_port,
+            format!("{} · {}", source.name, node_name),
+            Some(source.id.clone()),
+        ),
     )
     .await?;
 
     Ok(ResolvedProxy::ProxyUrl(format!(
         "http://127.0.0.1:{stable_port}"
     )))
+}
+
+/// Starts (or reuses) a fixed-port local proxy (`127.0.0.1:<fixed_port>`, dual SOCKS5 + HTTP)
+/// backed by `proxy_router` -> Mihomo tunnel for BitBrowser / third-party tools.
+/// Traffic through fixed-port mappings is EXCLUDED from subscription app usage accounting.
+pub async fn ensure_fixed_port_proxy_url(
+    source: &MihomoProxySource,
+    node_name: &str,
+    binary_path: &str,
+    route_key: &str,
+    fixed_port: u16,
+) -> Result<String, String> {
+    let mixed_port = ensure_tunnel_for_node(source, node_name, binary_path).await?;
+    let port = proxy_router::ensure_fixed_port_entry(
+        route_key,
+        fixed_port,
+        RouteUpstream::mihomo_mixed(
+            mixed_port,
+            format!("{} · {}", source.name, node_name),
+            Some(source.id.clone()),
+        ),
+    )
+    .await?;
+    Ok(format!("socks5://127.0.0.1:{port}"))
 }
 
 /// Checks real outbound exit IP, country/region, and latency directly through `proxy`.

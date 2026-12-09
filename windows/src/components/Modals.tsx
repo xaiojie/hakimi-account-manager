@@ -1,5 +1,23 @@
-import React, { useState } from "react";
-import { Download, ExternalLink, KeyRound, Play, RefreshCw, Settings, Terminal, X } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  Folder,
+  KeyRound,
+  Monitor,
+  Play,
+  Radio,
+  RefreshCw,
+  Settings,
+  SlidersHorizontal,
+  Terminal,
+  Zap,
+} from "lucide-react";
+import { api } from "../api";
 import type {
   AccountProxyConfig,
   AntigravityAccount,
@@ -7,7 +25,17 @@ import type {
   AppSettings,
   OAuthSessionInfo,
 } from "../types";
+import {
+  AccountAvatar,
+  proxyDisplayBadge,
+  StudioDropdown,
+  StudioSegmentBar,
+  StudioSheetHeader,
+  StudioSwitch,
+  TierBadge,
+} from "./StudioUI";
 
+/* 1. OAuth Modal */
 export const OAuthModal: React.FC<{
   session: OAuthSessionInfo | null;
   targetEmail?: string | null;
@@ -18,39 +46,43 @@ export const OAuthModal: React.FC<{
   onClose: () => void;
 }> = ({ session, targetEmail, busy, error, onOpenBrowser, onCompleteManual, onClose }) => {
   const [manual, setManual] = useState("");
-  return (
-    <div className="modal-backdrop">
-      <div className="modal-panel">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 800, fontSize: 15 }}>
-            <KeyRound size={17} color="#ff6f30" />
-            {targetEmail ? `重新授权：${targetEmail}` : "通过 Google OAuth 添加账号"}
-          </div>
-          <button className="btn-icon" onClick={onClose}>
-            <X size={14} />
-          </button>
-        </div>
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
-        <p style={{ color: "var(--ink-secondary)", fontSize: 12.5, lineHeight: 1.6 }}>
-          已启动本地回环回调服务并自动打开系统浏览器，请完成 Google 登录并授权；若浏览器未能自动回调，可将地址栏完整 URL 粘贴到下方手动完成。
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
+        <StudioSheetHeader
+          icon={<KeyRound size={14} />}
+          title={targetEmail ? `重新授权：${targetEmail}` : "通过 Google OAuth 添加账号"}
+          subtitle="本地回环回调自动接收授权，支持手动粘贴回调链接兜底"
+          onClose={onClose}
+        />
+
+        <p style={{ color: "var(--ink-secondary)", fontSize: 12.5, lineHeight: 1.65 }}>
+          已启动本地回环回调服务并自动打开系统默认浏览器，请在浏览器中完成 Google 登录并授权；若浏览器未能自动跳回，可将地址栏完整回调 URL 粘贴到下方手动提交。
         </p>
 
         {session && (
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn btn-primary" onClick={() => onOpenBrowser(session.authUrl)}>
-              <ExternalLink size={12} /> 重新打开授权页面
+              <ExternalLink size={12.5} /> 重新打开授权页面
             </button>
             <button
               className="btn btn-secondary"
-              onClick={() => navigator.clipboard.writeText(session.authUrl)}
+              onClick={() => {
+                navigator.clipboard.writeText(session.authUrl);
+                setCopiedUrl(true);
+                window.setTimeout(() => setCopiedUrl(false), 1800);
+              }}
             >
-              复制授权链接
+              {copiedUrl ? <Check size={12.5} color="#2dd4a7" /> : <Copy size={12.5} />}
+              {copiedUrl ? "已复制链接" : "复制授权链接"}
             </button>
           </div>
         )}
 
-        <div>
-          <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginBottom: 5 }}>
+        <div className="surface-well" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 7 }}>
+          <div style={{ fontSize: 11.5, color: "var(--ink-secondary)", fontWeight: 600 }}>
             手动粘贴回调链接（选填）
           </div>
           <div style={{ display: "flex", gap: 8 }}>
@@ -71,10 +103,25 @@ export const OAuthModal: React.FC<{
         </div>
 
         {error && (
-          <div style={{ color: "var(--coral)", fontSize: 12, background: "rgba(245,80,91,0.12)", padding: "8px 10px", borderRadius: 8 }}>
-            {error}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              color: "var(--coral)",
+              fontSize: 12,
+              background: "rgba(245, 80, 91, 0.12)",
+              border: "1px solid rgba(245, 80, 91, 0.35)",
+              padding: "9px 11px",
+              borderRadius: 8,
+            }}
+          >
+            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+            <span style={{ userSelect: "text" }}>{error}</span>
           </div>
         )}
+
+        <div className="hairline-divider" />
 
         <div style={{ display: "flex", justifyContent: "flex-end" }}>
           <button className="btn btn-secondary" onClick={onClose}>
@@ -86,73 +133,307 @@ export const OAuthModal: React.FC<{
   );
 };
 
+/* 2. Switch & Launch Modal (1:1 macOS SwitchLaunchSheet) */
 export const SwitchLaunchModal: React.FC<{
   account: AntigravityAccount;
-  defaultClient: string;
+  settings: AppSettings;
   busy: boolean;
+  error?: string | null;
+  onSavePaths: (patch: Partial<AppSettings>) => Promise<void>;
+  onDetectPaths: () => Promise<[string | null, string | null]>;
   onConfirm: (client: "desktop" | "cli", launch: boolean) => void;
   onClose: () => void;
-}> = ({ account, defaultClient, busy, onConfirm, onClose }) => {
+}> = ({ account, settings, busy, error, onSavePaths, onDetectPaths, onConfirm, onClose }) => {
   const [client, setClient] = useState<"desktop" | "cli">(
-    defaultClient === "cli" ? "cli" : "desktop"
+    settings.defaultClient === "cli" ? "cli" : "desktop"
   );
-  const [launchAfter, setLaunchAfter] = useState(true);
+  const [desktopPath, setDesktopPath] = useState(settings.desktopLaunchPath);
+  const [cliPath, setCliPath] = useState(settings.cliLaunchPath);
+  const [cliWorkDir, setCliWorkDir] = useState(settings.cliWorkingDirectory);
+  const [terminal, setTerminal] = useState(settings.defaultTerminal || "wt");
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const currentPath = client === "desktop" ? desktopPath : cliPath;
+  const setCurrentPath = (v: string) => {
+    if (client === "desktop") setDesktopPath(v);
+    else setCliPath(v);
+  };
+  const isPathConfigured = currentPath.trim().length > 0;
+  const tier = account.quota?.subscriptionTier || account.subscriptionTier;
+
+  const persistPaths = async (silent = false) => {
+    await onSavePaths({
+      desktopLaunchPath: desktopPath.trim(),
+      cliLaunchPath: cliPath.trim(),
+      cliWorkingDirectory: cliWorkDir.trim(),
+      defaultClient: client,
+      defaultTerminal: terminal,
+    });
+    if (!silent) setStatusNote("路径配置已保存");
+  };
+
+  const browseExe = async () => {
+    try {
+      const picked = await api.pickFile(
+        client === "desktop" ? "选择 Antigravity.exe" : "选择 agy.exe / agy.cmd",
+        "可执行文件",
+        ["exe", "cmd", "bat"]
+      );
+      if (picked) {
+        setCurrentPath(picked);
+        setStatusNote("已选择可执行文件");
+      }
+    } catch (e) {
+      setStatusNote(String(e));
+    }
+  };
+
+  const autoDetect = async () => {
+    const [d, c] = await onDetectPaths();
+    if (client === "desktop") {
+      if (d) {
+        setDesktopPath(d);
+        setStatusNote("已自动检测到 Antigravity.exe");
+      } else {
+        setStatusNote("未自动找到 Antigravity.exe，请点击「选择」手动指定");
+      }
+    } else {
+      if (c) {
+        setCliPath(c);
+        setStatusNote("已自动检测到 agy CLI");
+      } else {
+        setStatusNote("未在 PATH 或默认目录找到 agy，请手动指定");
+      }
+    }
+  };
+
+  const copyCliCommand = async () => {
+    try {
+      const cmd = await api.buildCliCommand(account.id, cliPath.trim() || null, cliWorkDir.trim() || null);
+      await navigator.clipboard.writeText(cmd);
+      setStatusNote("已复制带代理的 PowerShell CLI 启动命令");
+    } catch (e) {
+      setStatusNote(String(e));
+    }
+  };
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal-panel" style={{ width: 460 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontWeight: 800, fontSize: 15 }}>切换并启动账号</div>
-          <button className="btn-icon" onClick={onClose}>
-            <X size={14} />
-          </button>
-        </div>
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" style={{ width: 610 }} onClick={(e) => e.stopPropagation()}>
+        <StudioSheetHeader
+          icon={<Zap size={14} fill="currentColor" />}
+          title="切换与启动客户端"
+          subtitle="支持 Antigravity 桌面端与 CLI (agy)"
+          onClose={onClose}
+        />
 
-        <div className="card-elevated" style={{ padding: 12 }}>
-          <div style={{ fontWeight: 700 }}>{account.email}</div>
-          {account.notes && (
-            <div style={{ fontSize: 11.5, color: "var(--ink-secondary)", marginTop: 2 }}>
-              备注：{account.notes}
-            </div>
-          )}
-        </div>
-
-        <div className="grid-2">
-          <button
-            className={`btn ${client === "desktop" ? "btn-primary" : "btn-secondary"}`}
-            style={{ padding: "10px 12px" }}
-            onClick={() => setClient("desktop")}
-          >
-            <Play size={13} /> Antigravity Desktop
-          </button>
-          <button
-            className={`btn ${client === "cli" ? "btn-primary" : "btn-secondary"}`}
-            style={{ padding: "10px 12px" }}
-            onClick={() => setClient("cli")}
-          >
-            <Terminal size={13} /> agy CLI 终端
-          </button>
-        </div>
-
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
-          <input
-            type="checkbox"
-            checked={launchAfter}
-            onChange={(e) => setLaunchAfter(e.target.checked)}
+        {/* Target Account Banner */}
+        <div
+          className="surface-well"
+          style={{
+            padding: "10px 12px",
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+          }}
+        >
+          <AccountAvatar
+            email={account.email}
+            notes={account.notes}
+            avatarUrl={account.avatarUrl}
+            size={28}
+            cornerRadius={8}
           />
-          写入 Windows 凭据后自动重启 / 拉起并注入账号专属代理
-        </label>
+          <span
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {account.email}
+          </span>
+          <TierBadge tier={tier} />
+          <div style={{ flex: 1 }} />
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              fontSize: 11.5,
+              color: "var(--mint)",
+              flexShrink: 0,
+            }}
+          >
+            <Radio size={11.5} />
+            {proxyDisplayBadge(account, settings)}
+          </span>
+        </div>
+
+        {/* 2-Tab Client Switcher */}
+        <StudioSegmentBar
+          value={client}
+          onChange={setClient}
+          items={[
+            { value: "desktop", label: "Antigravity 桌面端", icon: <Monitor size={12.5} /> },
+            { value: "cli", label: "Antigravity CLI (agy)", icon: <Terminal size={12.5} /> },
+          ]}
+        />
+
+        {/* Launch Path Section */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--ink-secondary)" }}>
+            {client === "desktop" ? "Antigravity 桌面端路径" : "agy CLI 可执行路径"}
+          </span>
+
+          <div style={{ display: "flex", gap: 7 }}>
+            <input
+              className="input mono"
+              placeholder={
+                client === "desktop"
+                  ? "C:\\Users\\...\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe"
+                  : "C:\\Users\\...\\.local\\bin\\agy.exe"
+              }
+              value={currentPath}
+              onChange={(e) => setCurrentPath(e.target.value)}
+            />
+            <button className="btn btn-secondary compact" onClick={browseExe}>
+              <Folder size={11.5} /> 选择
+            </button>
+            <button className="btn btn-secondary compact" onClick={autoDetect}>
+              自动检测
+            </button>
+            <button className="btn btn-secondary compact" onClick={() => persistPaths(false)}>
+              保存
+            </button>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11.5 }}>
+            {isPathConfigured ? (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--mint)" }}>
+                <CheckCircle2 size={12.5} /> 路径已配置
+              </span>
+            ) : (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--amber)" }}>
+                <AlertTriangle size={12.5} /> 未检测到路径（可点击自动检测或手动选择）
+              </span>
+            )}
+            {currentPath && (
+              <button
+                type="button"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "var(--solar)",
+                  fontSize: 11.5,
+                  cursor: "pointer",
+                }}
+                onClick={() => setCurrentPath("")}
+              >
+                清除
+              </button>
+            )}
+            {statusNote && <span style={{ color: "var(--ink-secondary)" }}>· {statusNote}</span>}
+          </div>
+        </div>
+
+        {/* Extra CLI Options */}
+        {client === "cli" && (
+          <div className="surface-well" style={{ padding: 11, display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ display: "flex", gap: 12 }}>
+              <div style={{ width: 185, display: "flex", flexDirection: "column", gap: 4 }}>
+                <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>启动终端</span>
+                <StudioDropdown
+                  value={terminal}
+                  variant="well"
+                  align="left"
+                  fullWidth
+                  options={[
+                    { value: "wt", label: "Windows Terminal (推荐)" },
+                    { value: "powershell", label: "PowerShell" },
+                    { value: "cmd", label: "命令提示符 (CMD)" },
+                  ]}
+                  onChange={setTerminal}
+                />
+              </div>
+
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 4 }}>
+                <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>工作目录（留空默认用户目录）</span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    className="input mono"
+                    placeholder="~"
+                    value={cliWorkDir}
+                    onChange={(e) => setCliWorkDir(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-secondary compact"
+                    onClick={async () => {
+                      const dir = await api.pickFolder("选择 CLI 工作目录");
+                      if (dir) setCliWorkDir(dir);
+                    }}
+                  >
+                    目录
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <button className="btn btn-secondary compact" onClick={copyCliCommand}>
+                <Copy size={11.5} /> 复制带代理的 CLI 启动命令
+              </button>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "9px 11px",
+              borderRadius: 8,
+              background: "rgba(245, 80, 91, 0.12)",
+              border: "1px solid rgba(245, 80, 91, 0.35)",
+              color: "var(--coral)",
+              fontSize: 12,
+            }}
+          >
+            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+            <span style={{ userSelect: "text" }}>{error}</span>
+          </div>
+        )}
+
+        <div className="hairline-divider" />
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button className="btn btn-secondary" onClick={onClose}>
             取消
           </button>
           <button
-            className="btn btn-primary"
+            className="btn btn-secondary"
             disabled={busy}
-            onClick={() => onConfirm(client, launchAfter)}
+            onClick={async () => {
+              await persistPaths(true);
+              onConfirm(client, false);
+            }}
           >
-            {busy ? "切换中..." : launchAfter ? "立即切换并启动" : "仅写入凭据"}
+            仅切号
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={busy || (!isPathConfigured && client === "desktop")}
+            onClick={async () => {
+              await persistPaths(true);
+              onConfirm(client, true);
+            }}
+          >
+            <Play size={11} fill="currentColor" />
+            {busy ? "正在切号并启动..." : "切换并启动"}
           </button>
         </div>
       </div>
@@ -160,6 +441,7 @@ export const SwitchLaunchModal: React.FC<{
   );
 };
 
+/* 3. Edit Account Modal (1:1 macOS AccountEditSheet) */
 export const EditAccountModal: React.FC<{
   account: AntigravityAccount;
   settings: AppSettings;
@@ -168,29 +450,55 @@ export const EditAccountModal: React.FC<{
 }> = ({ account, settings, onSave, onClose }) => {
   const [notes, setNotes] = useState(account.notes ?? "");
   const [tags, setTags] = useState(account.tags.join(", "));
-  const [mode, setMode] = useState(account.proxyConfig.mode || "followGlobal");
+  const [mode, setMode] = useState<"followGlobal" | "mihomoNode" | "custom" | "direct">(
+    (["followGlobal", "mihomoNode", "custom", "direct"].includes(account.proxyConfig.mode)
+      ? account.proxyConfig.mode
+      : "followGlobal") as "followGlobal" | "mihomoNode" | "custom" | "direct"
+  );
   const [sourceId, setSourceId] = useState(
     account.proxyConfig.mihomoSourceId ?? settings.mihomoSources[0]?.id ?? ""
   );
-  const [nodeName, setNodeName] = useState(account.proxyConfig.mihomoNodeName ?? "");
+  const [nodeName, setNodeName] = useState(
+    account.proxyConfig.mihomoNodeName ??
+      settings.mihomoSources.find((s) => s.id === (account.proxyConfig.mihomoSourceId ?? settings.mihomoSources[0]?.id))
+        ?.nodes[0]?.name ??
+      ""
+  );
+  const [nodeSearch, setNodeSearch] = useState("");
   const [customUrl, setCustomUrl] = useState(account.proxyConfig.customUrl ?? "");
+  const [error, setError] = useState<string | null>(null);
 
   const selectedSource = settings.mihomoSources.find((s) => s.id === sourceId);
-  const leafNodes = selectedSource ? selectedSource.nodes.filter((n) => !n.isGroup) : [];
+  const filteredNodes = useMemo(() => {
+    if (!selectedSource) return [];
+    const q = nodeSearch.trim().toLowerCase();
+    return q
+      ? selectedSource.nodes.filter((n) => n.name.toLowerCase().includes(q))
+      : selectedSource.nodes;
+  }, [selectedSource, nodeSearch]);
 
   const handleSave = () => {
+    setError(null);
+    if (mode === "mihomoNode" && (!sourceId || !nodeName)) {
+      setError("请选择订阅源和出口节点");
+      return;
+    }
+    if (mode === "custom" && !customUrl.trim()) {
+      setError("请输入自定义代理地址，例如 http://127.0.0.1:7897");
+      return;
+    }
     const proxyConfig: AccountProxyConfig = {
       mode,
       customUrl: mode === "custom" ? customUrl.trim() : null,
       mihomoSourceId: mode === "mihomoNode" ? sourceId || null : null,
-      mihomoNodeName: mode === "mihomoNode" ? nodeName || leafNodes[0]?.name || null : null,
+      mihomoNodeName: mode === "mihomoNode" ? nodeName || null : null,
       presetId: null,
     };
     onSave({
       ...account,
       notes: notes.trim() || null,
       tags: tags
-        .split(",")
+        .split(/[,，]/)
         .map((t) => t.trim())
         .filter(Boolean),
       proxyConfig,
@@ -198,81 +506,122 @@ export const EditAccountModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal-panel">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontWeight: 800, fontSize: 15 }}>编辑账号与专属代理</div>
-          <button className="btn-icon" onClick={onClose}>
-            <X size={14} />
-          </button>
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" style={{ width: 510 }} onClick={(e) => e.stopPropagation()}>
+        <StudioSheetHeader
+          icon={<SlidersHorizontal size={14} />}
+          title="编辑账号与代理"
+          subtitle={account.email}
+          onClose={onClose}
+        />
+
+        <div className="grid-2" style={{ gap: 10 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--ink-secondary)" }}>备注</span>
+            <input
+              className="input"
+              placeholder="例如：主力开发号 / 美西大号"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--ink-secondary)" }}>标签（逗号分隔）</span>
+            <input
+              className="input"
+              placeholder="例如：主力, Pro, 美西"
+              value={tags}
+              onChange={(e) => setTags(e.target.value)}
+            />
+          </div>
         </div>
 
-        <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>{account.email}</div>
+        <div className="hairline-divider" />
 
-        <div className="grid-2">
-          <div>
-            <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginBottom: 4 }}>备注名</div>
-            <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="如：大号 / 美西主力" />
-          </div>
-          <div>
-            <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginBottom: 4 }}>标签（逗号分隔）</div>
-            <input className="input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="PRO, 主力" />
-          </div>
-        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--ink-secondary)" }}>
+            账号专属出口代理
+          </span>
 
-        <div>
-          <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginBottom: 4 }}>出口代理模式</div>
-          <select className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="followGlobal">跟随全局默认代理</option>
-            <option value="mihomoNode">绑定指定 Mihomo 节点</option>
-            <option value="custom">自定义代理 URL</option>
-            <option value="direct">强制直连</option>
-          </select>
-        </div>
-
-        {mode === "mihomoNode" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <select
-              className="select"
-              value={sourceId}
-              onChange={(e) => {
-                setSourceId(e.target.value);
-                const src = settings.mihomoSources.find((s) => s.id === e.target.value);
-                setNodeName(src?.nodes.find((n) => !n.isGroup)?.name ?? "");
-              }}
-            >
-              {settings.mihomoSources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.nodes.filter((n) => !n.isGroup).length} 节点)
-                </option>
-              ))}
-            </select>
-            <select className="select" value={nodeName} onChange={(e) => setNodeName(e.target.value)}>
-              {leafNodes.map((n) => (
-                <option key={n.name} value={n.name}>
-                  [{n.protocolType.toUpperCase()}] {n.name}
-                  {n.delayMs && n.delayMs > 0 ? ` (${n.delayMs}ms)` : ""}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        {mode === "custom" && (
-          <input
-            className="input mono"
-            placeholder="http://127.0.0.1:7897 或 socks5://127.0.0.1:7897"
-            value={customUrl}
-            onChange={(e) => setCustomUrl(e.target.value)}
+          <StudioSegmentBar
+            value={mode}
+            onChange={setMode}
+            items={[
+              { value: "followGlobal", label: "跟随全局" },
+              { value: "mihomoNode", label: "Mihomo 节点" },
+              { value: "custom", label: "自定义代理" },
+              { value: "direct", label: "强制直连" },
+            ]}
           />
-        )}
+
+          {mode === "mihomoNode" && (
+            settings.mihomoSources.length === 0 ? (
+              <div className="surface-well" style={{ padding: 12, fontSize: 12, color: "var(--amber)" }}>
+                暂无代理订阅源，请先在顶部「代理」页中添加订阅。
+              </div>
+            ) : (
+              <div className="surface-well" style={{ padding: 11, display: "flex", flexDirection: "column", gap: 8 }}>
+                <StudioDropdown
+                  value={sourceId}
+                  variant="well"
+                  align="left"
+                  fullWidth
+                  options={settings.mihomoSources.map((s) => ({
+                    value: s.id,
+                    label: `${s.name} (${s.nodes.filter((n) => !n.isGroup).length} 节点)`,
+                  }))}
+                  onChange={(id) => {
+                    setSourceId(id);
+                    const src = settings.mihomoSources.find((s) => s.id === id);
+                    setNodeName(src?.nodes[0]?.name ?? "");
+                  }}
+                />
+                <input
+                  className="input"
+                  placeholder="过滤节点或策略组名称..."
+                  value={nodeSearch}
+                  onChange={(e) => setNodeSearch(e.target.value)}
+                />
+                <div style={{ maxHeight: 150, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
+                  {filteredNodes.map((n) => (
+                    <button
+                      key={n.name}
+                      type="button"
+                      className={`studio-dropdown-option ${nodeName === n.name ? "active" : ""}`}
+                      onClick={() => setNodeName(n.name)}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                        [{n.isGroup ? "分组" : n.protocolType.toUpperCase()}] {n.name}
+                        {n.delayMs && n.delayMs > 0 ? ` (${n.delayMs} ms)` : ""}
+                      </span>
+                      {nodeName === n.name && <Check size={12} style={{ flexShrink: 0 }} />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          )}
+
+          {mode === "custom" && (
+            <input
+              className="input mono"
+              placeholder="http://127.0.0.1:7897 或 socks5://127.0.0.1:7897"
+              value={customUrl}
+              onChange={(e) => setCustomUrl(e.target.value)}
+            />
+          )}
+        </div>
+
+        {error && <div style={{ fontSize: 12, color: "var(--coral)" }}>{error}</div>}
+
+        <div className="hairline-divider" />
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button className="btn btn-secondary" onClick={onClose}>
             取消
           </button>
           <button className="btn btn-primary" onClick={handleSave}>
-            保存
+            <Check size={12.5} /> 保存修改
           </button>
         </div>
       </div>
@@ -280,91 +629,150 @@ export const EditAccountModal: React.FC<{
   );
 };
 
+/* 4. Batch Proxy Modal (1:1 macOS BatchProxySheet) */
 export const BatchProxyModal: React.FC<{
   count: number;
   settings: AppSettings;
   onApply: (cfg: AccountProxyConfig) => void;
   onClose: () => void;
 }> = ({ count, settings, onApply, onClose }) => {
-  const [mode, setMode] = useState("mihomoNode");
-  const [sourceId, setSourceId] = useState(settings.mihomoSources[0]?.id ?? "");
-  const [nodeName, setNodeName] = useState(
-    settings.mihomoSources[0]?.nodes.find((n) => !n.isGroup)?.name ?? ""
+  const [mode, setMode] = useState<"mihomoNode" | "followGlobal" | "custom" | "direct">(
+    settings.mihomoSources.length > 0 ? "mihomoNode" : "followGlobal"
   );
+  const [sourceId, setSourceId] = useState(settings.mihomoSources[0]?.id ?? "");
+  const [nodeName, setNodeName] = useState(settings.mihomoSources[0]?.nodes[0]?.name ?? "");
+  const [nodeSearch, setNodeSearch] = useState("");
   const [customUrl, setCustomUrl] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   const selectedSource = settings.mihomoSources.find((s) => s.id === sourceId);
-  const leafNodes = selectedSource ? selectedSource.nodes.filter((n) => !n.isGroup) : [];
+  const filteredNodes = useMemo(() => {
+    if (!selectedSource) return [];
+    const q = nodeSearch.trim().toLowerCase();
+    return q
+      ? selectedSource.nodes.filter((n) => n.name.toLowerCase().includes(q))
+      : selectedSource.nodes;
+  }, [selectedSource, nodeSearch]);
+
+  const apply = () => {
+    setError(null);
+    if (mode === "mihomoNode" && (!sourceId || !nodeName)) {
+      setError("请先选择订阅源与出口节点");
+      return;
+    }
+    if (mode === "custom" && !customUrl.trim()) {
+      setError("请输入统一代理地址，例如 http://127.0.0.1:7897");
+      return;
+    }
+    onApply({
+      mode,
+      mihomoSourceId: mode === "mihomoNode" ? sourceId : null,
+      mihomoNodeName: mode === "mihomoNode" ? nodeName : null,
+      customUrl: mode === "custom" ? customUrl.trim() : null,
+    });
+  };
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal-panel" style={{ width: 480 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontWeight: 800, fontSize: 15 }}>批量分配代理（已选 {count} 个账号）</div>
-          <button className="btn-icon" onClick={onClose}>
-            <X size={14} />
-          </button>
-        </div>
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" style={{ width: 510 }} onClick={(e) => e.stopPropagation()}>
+        <StudioSheetHeader
+          icon={<Radio size={14} />}
+          title="批量分配统一代理"
+          subtitle="将所选账号统一指向同一个 Mihomo 订阅节点或直连出口"
+          badgeText={`已选 ${count} 账号`}
+          onClose={onClose}
+        />
 
-        <select className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
-          <option value="mihomoNode">绑定指定 Mihomo 节点</option>
-          <option value="followGlobal">跟随全局默认代理</option>
-          <option value="custom">自定义代理 URL</option>
-          <option value="direct">强制直连</option>
-        </select>
+        <StudioSegmentBar
+          value={mode}
+          onChange={setMode}
+          items={[
+            { value: "followGlobal", label: "跟随全局" },
+            { value: "mihomoNode", label: "Mihomo 节点" },
+            { value: "custom", label: "自定义代理" },
+            { value: "direct", label: "强制直连" },
+          ]}
+        />
+
+        {mode === "followGlobal" && (
+          <div className="surface-well" style={{ padding: 12, fontSize: 12, color: "var(--ink-secondary)" }}>
+            所有选中账号将跟随「代理」中设置的全局默认出口。
+          </div>
+        )}
+
+        {mode === "direct" && (
+          <div className="surface-well" style={{ padding: 12, fontSize: 12, color: "var(--ink-secondary)" }}>
+            所有选中账号在刷新配额、桌面端和 CLI 启动时均强制直连（注入 --no-proxy-server 与 NO_PROXY=*）。
+          </div>
+        )}
 
         {mode === "mihomoNode" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <select
-              className="select"
-              value={sourceId}
-              onChange={(e) => {
-                setSourceId(e.target.value);
-                const src = settings.mihomoSources.find((s) => s.id === e.target.value);
-                setNodeName(src?.nodes.find((n) => !n.isGroup)?.name ?? "");
-              }}
-            >
-              {settings.mihomoSources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-            <select className="select" value={nodeName} onChange={(e) => setNodeName(e.target.value)}>
-              {leafNodes.map((n) => (
-                <option key={n.name} value={n.name}>
-                  {n.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          settings.mihomoSources.length === 0 ? (
+            <div className="surface-well" style={{ padding: 12, fontSize: 12, color: "var(--amber)" }}>
+              尚未添加任何 Mihomo 订阅源，请先前往「代理」页添加。
+            </div>
+          ) : (
+            <div className="surface-well" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+              <StudioDropdown
+                value={sourceId}
+                variant="well"
+                align="left"
+                fullWidth
+                options={settings.mihomoSources.map((s) => ({
+                  value: s.id,
+                  label: `${s.name} (${s.nodes.filter((n) => !n.isGroup).length} 节点)`,
+                }))}
+                onChange={(id) => {
+                  setSourceId(id);
+                  const src = settings.mihomoSources.find((s) => s.id === id);
+                  setNodeName(src?.nodes[0]?.name ?? "");
+                }}
+              />
+              <input
+                className="input"
+                placeholder="过滤节点或策略组名称..."
+                value={nodeSearch}
+                onChange={(e) => setNodeSearch(e.target.value)}
+              />
+              <div style={{ maxHeight: 155, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
+                {filteredNodes.map((n) => (
+                  <button
+                    key={n.name}
+                    type="button"
+                    className={`studio-dropdown-option ${nodeName === n.name ? "active" : ""}`}
+                    onClick={() => setNodeName(n.name)}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                      [{n.isGroup ? "分组" : n.protocolType.toUpperCase()}] {n.name}
+                      {n.delayMs && n.delayMs > 0 ? ` (${n.delayMs} ms)` : ""}
+                    </span>
+                    {nodeName === n.name && <Check size={12} style={{ flexShrink: 0 }} />}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )
         )}
 
         {mode === "custom" && (
           <input
             className="input mono"
-            placeholder="http://127.0.0.1:7897"
+            placeholder="例如 http://127.0.0.1:7897 或 socks5://127.0.0.1:7897"
             value={customUrl}
             onChange={(e) => setCustomUrl(e.target.value)}
           />
         )}
 
+        {error && <div style={{ fontSize: 12, color: "var(--coral)" }}>{error}</div>}
+
+        <div className="hairline-divider" />
+
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button className="btn btn-secondary" onClick={onClose}>
             取消
           </button>
-          <button
-            className="btn btn-primary"
-            onClick={() =>
-              onApply({
-                mode,
-                mihomoSourceId: mode === "mihomoNode" ? sourceId : null,
-                mihomoNodeName: mode === "mihomoNode" ? nodeName : null,
-                customUrl: mode === "custom" ? customUrl.trim() : null,
-              })
-            }
-          >
-            应用到 {count} 个账号
+          <button className="btn btn-primary" onClick={apply}>
+            <Check size={12.5} /> 应用到所选账号
           </button>
         </div>
       </div>
@@ -372,148 +780,464 @@ export const BatchProxyModal: React.FC<{
   );
 };
 
+/* 5. Settings Modal (1:1 macOS SettingsSheet) */
 export const SettingsModal: React.FC<{
   settings: AppSettings;
   appVersion: string;
+  availableUpdate?: AppReleaseInfo | null;
   checkingUpdate: boolean;
+  onLivePreviewAppearance: (patch: Partial<AppSettings>) => void;
   onDetectPaths: () => Promise<[string | null, string | null]>;
   onCheckUpdate: () => void;
+  onOpenUpdateModal: () => void;
+  onOpenReleases: () => void;
   onSave: (s: AppSettings) => void;
   onClose: () => void;
-}> = ({ settings, appVersion, checkingUpdate, onDetectPaths, onCheckUpdate, onSave, onClose }) => {
+}> = ({
+  settings,
+  appVersion,
+  availableUpdate,
+  checkingUpdate,
+  onLivePreviewAppearance,
+  onDetectPaths,
+  onCheckUpdate,
+  onOpenUpdateModal,
+  onOpenReleases,
+  onSave,
+  onClose,
+}) => {
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
+  const [initialAppearance] = useState({
+    backgroundImagePath: settings.backgroundImagePath,
+    backgroundOpacity: settings.backgroundOpacity,
+    cardOpacity: settings.cardOpacity,
+  });
+
+  const cancelAndClose = () => {
+    onLivePreviewAppearance(initialAppearance);
+    onClose();
+  };
+
+  const updateAppearance = (patch: Partial<AppSettings>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+    onLivePreviewAppearance(patch);
+  };
+
+  const chooseWallpaper = async () => {
+    try {
+      const picked = await api.pickFile("选择背景壁纸图片", "图片文件", [
+        "jpg",
+        "jpeg",
+        "png",
+        "webp",
+        "bmp",
+      ]);
+      if (picked) {
+        updateAppearance({ backgroundImagePath: picked });
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal-panel" style={{ width: 580 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 800, fontSize: 15 }}>
-            <Settings size={16} color="#ff6f30" /> 应用设置 (Windows)
-          </div>
-          <button className="btn-icon" onClick={onClose}>
-            <X size={14} />
-          </button>
-        </div>
+    <div className="modal-backdrop" onClick={cancelAndClose}>
+      <div
+        className="modal-panel"
+        style={{ width: 590, maxHeight: "90vh" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <StudioSheetHeader
+          icon={<Settings size={14} />}
+          title="应用设置"
+          subtitle="客户端路径、外观壁纸、网络与后台常驻"
+          onClose={cancelAndClose}
+        />
 
-        <div className="card-elevated" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 9 }}>
-          <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
-            客户端路径（仅 Antigravity Desktop 与 agy CLI，不含 IDE）
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              className="input mono"
-              placeholder="Antigravity.exe 路径"
-              value={draft.desktopLaunchPath}
-              onChange={(e) => setDraft({ ...draft, desktopLaunchPath: e.target.value })}
-            />
-            <button
-              className="btn btn-secondary"
-              onClick={async () => {
-                const [d, c] = await onDetectPaths();
-                setDraft((prev) => ({
-                  ...prev,
-                  desktopLaunchPath: d ?? prev.desktopLaunchPath,
-                  cliLaunchPath: c ?? prev.cliLaunchPath,
-                }));
-              }}
-            >
-              自动检测
-            </button>
-          </div>
-          <input
-            className="input mono"
-            placeholder="agy.exe 路径"
-            value={draft.cliLaunchPath}
-            onChange={(e) => setDraft({ ...draft, cliLaunchPath: e.target.value })}
-          />
-          <div className="grid-2">
-            <select
-              className="select"
-              value={draft.defaultTerminal}
-              onChange={(e) => setDraft({ ...draft, defaultTerminal: e.target.value })}
-            >
-              <option value="wt">Windows Terminal (推荐)</option>
-              <option value="powershell">PowerShell</option>
-              <option value="cmd">命令提示符 (CMD)</option>
-            </select>
-            <input
-              className="input mono"
-              placeholder="备用全局代理（选填，如 http://127.0.0.1:7897）"
-              value={draft.globalProxyUrl}
-              onChange={(e) => setDraft({ ...draft, globalProxyUrl: e.target.value })}
-            />
-          </div>
-        </div>
-
-        <div className="card-elevated" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
-            后台常驻、开机自启与自动刷新
-          </div>
-          <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 }}>
-            <span>Windows 开机自动启动</span>
-            <input
-              type="checkbox"
-              checked={draft.launchAtLogin}
-              onChange={(e) => setDraft({ ...draft, launchAtLogin: e.target.checked })}
-            />
-          </label>
-          <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 }}>
-            <span>启动时静默收起到系统托盘</span>
-            <input
-              type="checkbox"
-              checked={draft.silentStartInMenuBar}
-              onChange={(e) => setDraft({ ...draft, silentStartInMenuBar: e.target.checked })}
-            />
-          </label>
-          <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 }}>
-            <span>代理活跃时点击关闭自动收起到托盘（防断网）</span>
-            <input
-              type="checkbox"
-              checked={draft.confirmQuitWhenProxyActive}
-              onChange={(e) =>
-                setDraft({ ...draft, confirmQuitWhenProxyActive: e.target.checked })
-              }
-            />
-          </label>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 }}>
-            <span>后台静默自动刷新额度</span>
-            <select
-              className="select"
-              style={{ width: 160 }}
-              value={draft.autoRefreshMinutes}
-              onChange={(e) => setDraft({ ...draft, autoRefreshMinutes: Number(e.target.value) })}
-            >
-              <option value={0}>关闭</option>
-              <option value={5}>每 5 分钟</option>
-              <option value={10}>每 10 分钟</option>
-              <option value={15}>每 15 分钟（推荐）</option>
-              <option value={30}>每 30 分钟</option>
-              <option value={60}>每 60 分钟</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="card-elevated" style={{ padding: 12, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div>
-            <div style={{ fontWeight: 700 }}>
-              哈基米账号管理助手 <span className="badge badge-sky mono">v{appVersion}</span>
+        <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
+          {/* Section 1: Launch Paths */}
+          <div className="settings-card">
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
+              客户端启动路径（仅 Antigravity 与 CLI，不含 IDE）
             </div>
-            <div style={{ fontSize: 11.5, color: "var(--ink-secondary)", marginTop: 2 }}>
-              支持经由本地代理检查 GitHub Releases Windows 新版本并一键安装
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>Antigravity 路径</span>
+              <div style={{ display: "flex", gap: 7 }}>
+                <input
+                  className="input mono"
+                  placeholder="Antigravity.exe 路径"
+                  value={draft.desktopLaunchPath}
+                  onChange={(e) => setDraft({ ...draft, desktopLaunchPath: e.target.value })}
+                />
+                <button
+                  className="btn btn-secondary compact"
+                  onClick={async () => {
+                    const p = await api.pickFile("选择 Antigravity.exe", "可执行文件", ["exe"]);
+                    if (p) setDraft((prev) => ({ ...prev, desktopLaunchPath: p }));
+                  }}
+                >
+                  选择
+                </button>
+                <button
+                  className="btn btn-secondary compact"
+                  onClick={async () => {
+                    const [d] = await onDetectPaths();
+                    if (d) setDraft((prev) => ({ ...prev, desktopLaunchPath: d }));
+                  }}
+                >
+                  检测
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>agy CLI 路径</span>
+              <div style={{ display: "flex", gap: 7 }}>
+                <input
+                  className="input mono"
+                  placeholder="agy.exe 路径"
+                  value={draft.cliLaunchPath}
+                  onChange={(e) => setDraft({ ...draft, cliLaunchPath: e.target.value })}
+                />
+                <button
+                  className="btn btn-secondary compact"
+                  onClick={async () => {
+                    const p = await api.pickFile("选择 agy CLI", "可执行文件", ["exe", "cmd", "bat"]);
+                    if (p) setDraft((prev) => ({ ...prev, cliLaunchPath: p }));
+                  }}
+                >
+                  选择
+                </button>
+                <button
+                  className="btn btn-secondary compact"
+                  onClick={async () => {
+                    const [, c] = await onDetectPaths();
+                    if (c) setDraft((prev) => ({ ...prev, cliLaunchPath: c }));
+                  }}
+                >
+                  检测
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>CLI 默认目录</span>
+              <div style={{ display: "flex", gap: 7 }}>
+                <input
+                  className="input mono"
+                  placeholder="留空默认用户主目录"
+                  value={draft.cliWorkingDirectory}
+                  onChange={(e) => setDraft({ ...draft, cliWorkingDirectory: e.target.value })}
+                />
+                <button
+                  className="btn btn-secondary compact"
+                  onClick={async () => {
+                    const dir = await api.pickFolder("选择 CLI 默认工作目录");
+                    if (dir) setDraft((prev) => ({ ...prev, cliWorkingDirectory: dir }));
+                  }}
+                >
+                  目录
+                </button>
+              </div>
+            </div>
+
+            <div className="grid-2" style={{ gap: 10 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>默认切号客户端</span>
+                <StudioDropdown
+                  value={draft.defaultClient}
+                  variant="well"
+                  align="left"
+                  fullWidth
+                  options={[
+                    { value: "desktop", label: "Antigravity 桌面端" },
+                    { value: "cli", label: "Antigravity CLI (agy)" },
+                  ]}
+                  onChange={(v) => setDraft({ ...draft, defaultClient: v })}
+                />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>CLI 默认启动终端</span>
+                <StudioDropdown
+                  value={draft.defaultTerminal}
+                  variant="well"
+                  align="left"
+                  fullWidth
+                  options={[
+                    { value: "wt", label: "Windows Terminal (推荐)" },
+                    { value: "powershell", label: "PowerShell" },
+                    { value: "cmd", label: "命令提示符 (CMD)" },
+                  ]}
+                  onChange={(v) => setDraft({ ...draft, defaultTerminal: v })}
+                />
+              </div>
             </div>
           </div>
-          <button className="btn btn-secondary" disabled={checkingUpdate} onClick={onCheckUpdate}>
-            <RefreshCw size={12} className={checkingUpdate ? "spin" : ""} />
-            {checkingUpdate ? "检查中..." : "检查更新"}
-          </button>
+
+          {/* Section 2: Appearance & Wallpaper */}
+          <div className="settings-card">
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
+              外观壁纸与透明度（静态零模糊渲染，丝滑不卡顿）
+            </div>
+
+            <div style={{ display: "flex", gap: 7 }}>
+              <input
+                className="input mono"
+                placeholder={
+                  draft.backgroundImagePath === "none"
+                    ? "纯色暗黑背景（无壁纸）"
+                    : "留空使用内置默认壁纸"
+                }
+                value={draft.backgroundImagePath === "none" ? "" : draft.backgroundImagePath}
+                onChange={(e) => updateAppearance({ backgroundImagePath: e.target.value })}
+              />
+              <button className="btn btn-secondary compact" onClick={chooseWallpaper}>
+                选择图片
+              </button>
+              {draft.backgroundImagePath !== "" && (
+                <button
+                  className="btn btn-secondary compact"
+                  onClick={() => updateAppearance({ backgroundImagePath: "" })}
+                >
+                  默认壁纸
+                </button>
+              )}
+              {draft.backgroundImagePath !== "none" && (
+                <button
+                  className="btn btn-secondary compact"
+                  onClick={() => updateAppearance({ backgroundImagePath: "none" })}
+                >
+                  纯黑
+                </button>
+              )}
+            </div>
+
+            {draft.backgroundImagePath !== "none" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                  <span style={{ color: "var(--ink-secondary)" }}>背景壁纸不透明度</span>
+                  <span className="mono" style={{ color: "var(--amber)", fontWeight: 600 }}>
+                    {Math.round(draft.backgroundOpacity * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  className="studio-slider"
+                  min={0.05}
+                  max={1}
+                  step={0.01}
+                  value={draft.backgroundOpacity}
+                  onChange={(e) => updateAppearance({ backgroundOpacity: Number(e.target.value) })}
+                />
+              </div>
+            )}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                <span style={{ color: "var(--ink-secondary)" }}>卡片与顶栏不透明度</span>
+                <span className="mono" style={{ color: "var(--mint)", fontWeight: 600 }}>
+                  {Math.round(draft.cardOpacity * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                className="studio-slider mint"
+                min={0.25}
+                max={1}
+                step={0.01}
+                value={draft.cardOpacity}
+                onChange={(e) => updateAppearance({ cardOpacity: Number(e.target.value) })}
+              />
+            </div>
+
+            <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+              也可随时点击主窗口右上角「外观滑块」图标实时微调或切换「通透 / 均衡 / 深邃」预设。
+            </div>
+          </div>
+
+          {/* Section 3: Persistence & Alerts */}
+          <div className="settings-card">
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
+              常驻后台、防误退与配额通知
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>开机自动启动</div>
+                <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                  写入 Windows 当前用户启动项（HKCU Run）
+                </div>
+              </div>
+              <StudioSwitch
+                checked={draft.launchAtLogin}
+                onChange={(v) => setDraft({ ...draft, launchAtLogin: v })}
+              />
+            </div>
+
+            <div className="hairline-divider" />
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>启动时静默收起到系统托盘</div>
+                <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                  开机自启后后台自动就绪，不弹主窗口打扰
+                </div>
+              </div>
+              <StudioSwitch
+                checked={draft.silentStartInMenuBar}
+                onChange={(v) => setDraft({ ...draft, silentStartInMenuBar: v })}
+              />
+            </div>
+
+            <div className="hairline-divider" />
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>代理活跃时关闭收起到托盘（防误退断网）</div>
+                <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                  Antigravity 正在使用本地代理时，关闭窗口自动隐藏到托盘托管隧道
+                </div>
+              </div>
+              <StudioSwitch
+                checked={draft.confirmQuitWhenProxyActive}
+                onChange={(v) => setDraft({ ...draft, confirmQuitWhenProxyActive: v })}
+              />
+            </div>
+
+            <div className="hairline-divider" />
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>低配额预警与重置满血提醒</div>
+                <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                  配额低于设定阈值时高亮推荐满血备选账号
+                </div>
+              </div>
+              {draft.lowQuotaNotificationEnabled && (
+                <StudioDropdown
+                  value={String(draft.lowQuotaThresholdPercent)}
+                  variant="well"
+                  options={[
+                    { value: "5", label: "≤ 5%" },
+                    { value: "10", label: "≤ 10%" },
+                    { value: "20", label: "≤ 20%" },
+                  ]}
+                  onChange={(v) => setDraft({ ...draft, lowQuotaThresholdPercent: Number(v) })}
+                />
+              )}
+              <StudioSwitch
+                checked={draft.lowQuotaNotificationEnabled}
+                onChange={(v) => setDraft({ ...draft, lowQuotaNotificationEnabled: v })}
+              />
+            </div>
+          </div>
+
+          {/* Section 4: Network & Auto Refresh */}
+          <div className="settings-card">
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
+              网络与自动刷新
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>备用全局代理 URL</span>
+              <input
+                className="input mono"
+                placeholder="未选 Mihomo 全局节点时生效，如 http://127.0.0.1:7897"
+                value={draft.globalProxyUrl}
+                onChange={(e) => setDraft({ ...draft, globalProxyUrl: e.target.value })}
+              />
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>后台静默自动刷新额度</div>
+                <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                  推荐每 15 分钟自动刷新，兼顾及时预警与避免频繁请求
+                </div>
+              </div>
+              <StudioDropdown
+                value={String(draft.autoRefreshMinutes)}
+                variant="well"
+                minWidth={150}
+                options={[
+                  { value: "0", label: "关闭" },
+                  { value: "5", label: "每 5 分钟" },
+                  { value: "10", label: "每 10 分钟" },
+                  { value: "15", label: "每 15 分钟（推荐）" },
+                  { value: "30", label: "每 30 分钟" },
+                  { value: "60", label: "每 60 分钟" },
+                ]}
+                onChange={(v) => setDraft({ ...draft, autoRefreshMinutes: Number(v) })}
+              />
+            </div>
+          </div>
+
+          {/* Section 5: Software Version & Update */}
+          <div className="settings-card">
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
+              软件版本与在线更新
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div>
+                <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                  <span style={{ fontWeight: 700, fontSize: 13 }}>哈基米账号管理助手</span>
+                  <span className="badge badge-muted mono">v{appVersion}</span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: availableUpdate ? "var(--mint)" : "var(--ink-secondary)",
+                    marginTop: 3,
+                  }}
+                >
+                  {availableUpdate
+                    ? `发现新版本 ${availableUpdate.tagName}，支持应用内校验并一键安装`
+                    : "自动经由本地代理检测 GitHub Releases Windows 新版本"}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 7, flexShrink: 0 }}>
+                <button
+                  className="btn-icon"
+                  title="打开 GitHub Releases 页面"
+                  onClick={onOpenReleases}
+                >
+                  <ExternalLink size={13} />
+                </button>
+                {availableUpdate ? (
+                  <button
+                    className="btn btn-primary compact"
+                    onClick={() => {
+                      onClose();
+                      onOpenUpdateModal();
+                    }}
+                  >
+                    <Download size={12} /> 升级 v{availableUpdate.version}
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-secondary compact"
+                    disabled={checkingUpdate}
+                    onClick={onCheckUpdate}
+                  >
+                    <RefreshCw size={12} className={checkingUpdate ? "spin" : ""} />
+                    {checkingUpdate ? "检查中..." : "检查更新"}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
+
+        <div className="hairline-divider" />
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-          <button className="btn btn-secondary" onClick={onClose}>
+          <button className="btn btn-secondary" onClick={cancelAndClose}>
             取消
           </button>
           <button className="btn btn-primary" onClick={() => onSave(draft)}>
-            保存设置
+            <Check size={12.5} /> 保存设置
           </button>
         </div>
       </div>
@@ -521,32 +1245,45 @@ export const SettingsModal: React.FC<{
   );
 };
 
+/* 6. Update Modal (1:1 macOS UpdateSheet with Skip Version) */
 export const UpdateModal: React.FC<{
   currentVersion: string;
   release: AppReleaseInfo;
   installing: boolean;
   onInstall: () => void;
+  onSkipVersion: () => void;
   onOpenGitHub: () => void;
   onClose: () => void;
-}> = ({ currentVersion, release, installing, onInstall, onOpenGitHub, onClose }) => {
+}> = ({
+  currentVersion,
+  release,
+  installing,
+  onInstall,
+  onSkipVersion,
+  onOpenGitHub,
+  onClose,
+}) => {
   const sizeMB =
     release.installerSize > 0 ? `${(release.installerSize / (1024 * 1024)).toFixed(1)} MB` : "--";
-  return (
-    <div className="modal-backdrop">
-      <div className="modal-panel">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontWeight: 800, fontSize: 16 }}>
-            发现新版本 <span className="badge badge-mint mono">{release.tagName}</span>
-          </div>
-          <button className="btn-icon" onClick={onClose}>
-            <X size={14} />
-          </button>
-        </div>
 
-        <div className="card-elevated" style={{ padding: 12, display: "flex", justifyContent: "space-between" }}>
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
+        <StudioSheetHeader
+          icon={<Download size={14} />}
+          title="发现新版本"
+          subtitle={release.title || "哈基米账号管理助手 Windows 更新"}
+          badgeText={release.tagName}
+          onClose={onClose}
+        />
+
+        <div
+          className="surface-well"
+          style={{ padding: 12, display: "flex", justifyContent: "space-between", alignItems: "center" }}
+        >
           <div>
             <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>版本升级</div>
-            <div className="mono" style={{ fontSize: 15, fontWeight: 800, marginTop: 2 }}>
+            <div className="mono" style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
               v{currentVersion} → <span style={{ color: "var(--mint)" }}>{release.tagName}</span>
             </div>
           </div>
@@ -559,31 +1296,50 @@ export const UpdateModal: React.FC<{
         </div>
 
         <div
-          className="card-elevated"
+          className="surface-well"
           style={{
             padding: 12,
             maxHeight: 220,
             overflowY: "auto",
             whiteSpace: "pre-wrap",
             fontSize: 12.5,
-            lineHeight: 1.6,
+            lineHeight: 1.65,
             color: "var(--ink-secondary)",
+            userSelect: "text",
           }}
         >
           {release.notes || "此版本包含功能优化与问题修复。"}
         </div>
 
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <button className="btn btn-secondary" onClick={onOpenGitHub}>
-            <ExternalLink size={12} /> GitHub 详情
-          </button>
+        <div className="hairline-divider" />
+
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-secondary compact" onClick={onOpenGitHub}>
+              <ExternalLink size={12} /> GitHub 详情
+            </button>
+            <button
+              type="button"
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "var(--ink-muted)",
+                fontSize: 12,
+                cursor: "pointer",
+              }}
+              onClick={onSkipVersion}
+            >
+              跳过此版本
+            </button>
+          </div>
+
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn btn-secondary" onClick={onClose}>
               稍后提醒
             </button>
             <button className="btn btn-primary" disabled={installing} onClick={onInstall}>
-              <Download size={13} />
-              {installing ? "下载校验中..." : "下载并启动安装程序"}
+              <Download size={12.5} />
+              {installing ? "下载校验中..." : "立即更新"}
             </button>
           </div>
         </div>

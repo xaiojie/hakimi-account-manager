@@ -17,8 +17,160 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 
+#[cfg(target_os = "windows")]
+fn ensure_single_instance_or_focus_existing() -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const std::ffi::c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn OpenEventW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn SetEvent(h_event: *mut std::ffi::c_void) -> i32;
+        fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> *mut std::ffi::c_void;
+        fn ShowWindow(hwnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+    }
+
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+
+    // Separate mutex name when WEBVIEW2_USER_DATA_FOLDER is overridden for dev runs
+    let is_custom_profile = std::env::var("WEBVIEW2_USER_DATA_FOLDER")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let (mutex_name, event_name) = if is_custom_profile {
+        (
+            "Local\\HakimiAccountManagerDevInstance",
+            "Local\\HakimiAccountManagerDevShowEvent",
+        )
+    } else {
+        (
+            "Local\\HakimiAccountManagerSingleInstance",
+            "Local\\HakimiAccountManagerShowEvent",
+        )
+    };
+
+    let wide_mutex: Vec<u16> = OsStr::new(mutex_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe { CreateMutexW(ptr::null(), 1, wide_mutex.as_ptr()) };
+    if !handle.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // 1. Signal running instance's wakeup event so it unhides from system tray cleanly
+        let wide_evt: Vec<u16> = OsStr::new(event_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let evt = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide_evt.as_ptr()) };
+        if !evt.is_null() {
+            unsafe {
+                SetEvent(evt);
+                CloseHandle(evt);
+            }
+        }
+        // 2. Also directly restore & foreground via FindWindowW as backup
+        let wide_title: Vec<u16> = OsStr::new("哈基米账号管理助手")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let hwnd = unsafe { FindWindowW(ptr::null(), wide_title.as_ptr()) };
+        if !hwnd.is_null() {
+            unsafe {
+                ShowWindow(hwnd, SW_SHOW);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+        }
+        return false;
+    }
+    // Intentionally leak mutex handle for process lifetime so OS releases it on exit
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_show_event_listener(app_handle: tauri::AppHandle) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateEventW(
+            lp_event_attributes: *const std::ffi::c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+    }
+
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    let is_custom_profile = std::env::var("WEBVIEW2_USER_DATA_FOLDER")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let event_name = if is_custom_profile {
+        "Local\\HakimiAccountManagerDevShowEvent"
+    } else {
+        "Local\\HakimiAccountManagerShowEvent"
+    };
+
+    std::thread::spawn(move || {
+        let wide_evt: Vec<u16> = OsStr::new(event_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let evt = unsafe { CreateEventW(ptr::null(), 0, 0, wide_evt.as_ptr()) };
+        if evt.is_null() {
+            return;
+        }
+        loop {
+            let res = unsafe { WaitForSingleObject(evt, INFINITE) };
+            if res != WAIT_OBJECT_0 {
+                break;
+            }
+            if let Some(w) = app_handle.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_show_event_listener(_app_handle: tauri::AppHandle) {}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_single_instance_or_focus_existing() -> bool {
+    true
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if !ensure_single_instance_or_focus_existing() {
+        return;
+    }
+
     let initial_state = store::load_state();
     let silent_start = initial_state.settings.silent_start_in_menu_bar;
 
@@ -26,8 +178,9 @@ pub fn run() {
         .manage(AppState(Mutex::new(initial_state)))
         .setup(move |app| {
             let show_i = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
+            let launch_desktop_i = MenuItem::with_id(app, "launch_desktop", "快速启动 Antigravity", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "退出助手（关闭本地代理）", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&show_i, &launch_desktop_i, &quit_i])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -39,6 +192,22 @@ pub fn run() {
                             let _ = w.unminimize();
                             let _ = w.set_focus();
                         }
+                    }
+                    "launch_desktop" => {
+                        let state = app.state::<AppState>();
+                        let (path, current_id) = state
+                            .0
+                            .lock()
+                            .map(|g| (g.settings.desktop_launch_path.clone(), g.current_account_id.clone()))
+                            .unwrap_or_default();
+                        let active_proxy = current_id
+                            .as_deref()
+                            .and_then(|id| proxy_router::get_route_stats(&format!("account:{id}")))
+                            .or_else(|| proxy_router::get_route_stats("global"))
+                            .filter(|r| r.is_listening)
+                            .map(|r| models::ResolvedProxy::ProxyUrl(format!("http://127.0.0.1:{}", r.port)))
+                            .unwrap_or(models::ResolvedProxy::FollowSystem);
+                        let _ = launcher::launch_desktop(&path, &active_proxy);
                     }
                     "quit" => {
                         proxy_router::shutdown_all();
@@ -67,9 +236,43 @@ pub fn run() {
             }
             let _ = tray_builder.build(app)?;
 
-            if silent_start {
-                if let Some(w) = app.get_webview_window("main") {
+            spawn_show_event_listener(app.handle().clone());
+
+            // Auto-start enabled fixed-port local proxy mappings & periodic app-traffic flush
+            let boot_settings = app
+                .state::<AppState>()
+                .0
+                .lock()
+                .map(|g| g.settings.clone())
+                .unwrap_or_default();
+            let app_handle_for_bg = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                commands::start_enabled_port_mappings_on_boot(boot_settings).await;
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+                loop {
+                    interval.tick().await;
+                    let state = app_handle_for_bg.state::<AppState>();
+                    let should_save = if let Ok(mut guard) = state.0.lock() {
+                        if commands::flush_app_traffic_deltas_into_state(&mut guard) {
+                            let _ = store::save_state(&guard);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    let _ = should_save;
+                }
+            });
+
+            if let Some(w) = app.get_webview_window("main") {
+                if silent_start {
                     let _ = w.hide();
+                } else {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
                 }
             }
             Ok(())
@@ -95,6 +298,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap,
+            commands::poll_telemetry,
             commands::detect_client_paths,
             commands::save_settings,
             commands::update_account,
@@ -107,6 +311,9 @@ pub fn run() {
             commands::switch_and_launch,
             commands::refresh_account_quota,
             commands::download_mihomo_kernel,
+            commands::import_local_mihomo_kernel,
+            commands::refresh_mihomo_status,
+            commands::test_mihomo_nodes_batch,
             commands::add_mihomo_subscription,
             commands::refresh_mihomo_source,
             commands::delete_mihomo_source,
@@ -114,17 +321,35 @@ pub fn run() {
             commands::set_global_mihomo_node,
             commands::check_exit_ip,
             commands::auto_select_fastest_node,
+            commands::add_or_start_port_mapping,
+            commands::toggle_port_mapping,
+            commands::update_port_mapping,
+            commands::delete_port_mapping,
+            commands::check_port_mapping_exit_ip,
+            commands::reset_source_app_traffic,
+            commands::export_accounts_to_file,
+            commands::import_accounts_from_files,
             commands::generate_all_totp_codes,
             commands::import_two_factor,
             commands::delete_two_factor,
             commands::save_two_factor,
+            commands::preview_totp,
+            commands::export_totp_uri,
+            commands::refresh_plugins,
             commands::toggle_plugin,
             commands::install_plugin,
+            commands::install_plugin_local,
             commands::uninstall_plugin,
             commands::open_plugins_folder,
             commands::check_for_updates,
+            commands::skip_update_version,
             commands::download_and_install_update,
             commands::open_url,
+            commands::open_path,
+            commands::pick_file,
+            commands::pick_folder,
+            commands::read_image_data_url,
+            commands::build_cli_command,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hakimi Account Manager");
@@ -276,5 +501,201 @@ proxy-groups:
                 .as_deref(),
             Some("http://127.0.0.1:7897")
         );
+    }
+
+    #[test]
+    fn test_totp_export_uri_and_cli_command_proxy_injection() {
+        let entry = TwoFactorEntry {
+            id: "e1".into(),
+            issuer: "Google".into(),
+            label: "dev@gmail.com".into(),
+            secret: "JBSWY3DPEHPK3PXP".into(),
+            digits: 6,
+            period: 30,
+            algorithm: "SHA1".into(),
+            linked_account_id: None,
+            notes: None,
+            created_at: 0,
+        };
+        let uri = totp::export_otpauth_uri(&entry);
+        assert!(uri.starts_with("otpauth://totp/"));
+        assert!(uri.contains("secret=JBSWY3DPEHPK3PXP"));
+        assert!(uri.contains("issuer=Google"));
+        assert!(totp::preview_totp("JBSWY3DPEHPK3PXP", 6, 30, "SHA1").is_some());
+
+        let cmd = launcher::build_cli_launch_command(
+            "C:\\tools\\agy.exe",
+            "C:\\work",
+            &ResolvedProxy::ProxyUrl("http://127.0.0.1:46253".into()),
+        );
+        assert!(cmd.contains("http_proxy='socks5h://127.0.0.1:46253'"));
+        assert!(cmd.contains("https_proxy='http://127.0.0.1:46253'"));
+        assert!(cmd.contains("all_proxy='socks5h://127.0.0.1:46253'"));
+        assert!(cmd.contains("no_proxy='127.0.0.1,127.0.0.0/8,localhost,::1,::1/128'"));
+        assert!(cmd.contains("C:\\tools\\agy.exe"));
+        let enc = launcher::encode_powershell_command(&cmd);
+        assert!(!enc.contains(';'));
+        assert!(!enc.is_empty());
+
+        // Verify desktop launch args & env parity with macOS ProxyResolver + Cockpit Tools
+        let args = launcher::desktop_launch_args(&ResolvedProxy::ProxyUrl("http://127.0.0.1:45026".into()));
+        assert_eq!(
+            args,
+            vec![
+                "--proxy-server=socks5://127.0.0.1:45026",
+                "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
+            ]
+        );
+        let env_pairs = launcher::desktop_proxy_env_pairs(&ResolvedProxy::ProxyUrl("http://127.0.0.1:45026".into()));
+        assert!(env_pairs.contains(&("http_proxy", "socks5h://127.0.0.1:45026".to_string())));
+        assert!(env_pairs.contains(&("https_proxy", "http://127.0.0.1:45026".to_string())));
+        assert!(env_pairs.contains(&("all_proxy", "socks5h://127.0.0.1:45026".to_string())));
+        assert!(env_pairs.contains(&("no_proxy", "127.0.0.1,127.0.0.0/8,localhost,::1,::1/128".to_string())));
+
+        // Real agy usage --json envelope format (command.data.groups)
+        let usage_json = r#"{
+            "status": "SUCCESS",
+            "command": {
+                "name": "/usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini",
+                            "buckets": [
+                                {"id": "g-w", "window": "weekly", "remaining_fraction": 0.96, "reset_time": "2026-12-14T00:00:00Z"},
+                                {"id": "g-5h", "window": "5h", "remaining_fraction": 1.0, "disabled": false},
+                                {"id": "g-off", "window": "5h", "remaining_fraction": 0.5, "disabled": true}
+                            ]
+                        },
+                        {
+                            "name": "Claude",
+                            "buckets": [
+                                {"id": "c-w", "window": "weekly", "remaining_fraction": 0.88}
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let snap = quota::parse_agy_usage_json(usage_json).expect("parse agy usage envelope");
+        assert_eq!(snap.groups.len(), 2);
+        assert_eq!(snap.groups[0].buckets.len(), 2);
+        assert_eq!(snap.groups[0].buckets[0].percentage, 96);
+        assert_eq!(snap.groups[1].buckets[0].percentage, 88);
+
+        let credits_json = r#"{"status":"SUCCESS","command":{"name":"/credits","data":{"remaining_credits":1250}}}"#;
+        assert_eq!(quota::parse_agy_credits_json(credits_json), Some(1250));
+    }
+
+    #[test]
+    fn test_v132_v133_gb_traffic_and_transfer_bundle_and_mihomo_config() {
+        let usage = SubscriptionTrafficUsage {
+            upload_bytes: 104_857_600,
+            download_bytes: 209_715_200,
+            total_bytes: 1_073_741_824,
+            expire_timestamp: None,
+        };
+        assert_eq!(usage.used_bytes(), 314_572_800);
+        assert_eq!(
+            usage.formatted_usage_text().as_deref(),
+            Some("机场总用 0.29 GB / 1.00 GB")
+        );
+
+        let src = MihomoProxySource {
+            id: "src-1".into(),
+            name: "测试订阅".into(),
+            kind: "subscription".into(),
+            subscription_url: None,
+            raw_config_text: r#"
+proxies:
+  - { name: "JP-HY2", type: hysteria2, server: example.com, port: 443 }
+proxy-groups:
+  - name: "自动选择"
+    type: url-test
+    proxies: ["JP-HY2"]
+"#
+            .into(),
+            config_is_json: false,
+            nodes: vec![MihomoNode {
+                name: "JP-HY2".into(),
+                protocol_type: "hysteria2".into(),
+                is_group: false,
+                members: vec![],
+                delay_ms: None,
+                last_tested_at: None,
+            }],
+            usage: Some(SubscriptionTrafficUsage {
+                upload_bytes: 0,
+                download_bytes: 0,
+                total_bytes: 200 * 1_073_741_824,
+                expire_timestamp: None,
+            }),
+            app_tracked_bytes: 536_870_912, // 0.50 GB
+            updated_at: 0,
+            last_error: None,
+        };
+        assert_eq!(src.formatted_app_usage_text(), "本工具/agy 已用 0.50 GB / 200.00 GB");
+
+        let cfg = mihomo::build_normalized_mihomo_config(&src, "JP-HY2", 12345, 12346, "sec")
+            .expect("normalized config");
+        assert!(cfg.contains("enhanced-mode: redir-host"));
+        assert!(cfg.contains("proxy-server-nameserver:"));
+        assert!(cfg.contains("ipv6: true"));
+        assert!(cfg.contains("tcp-concurrent: true"));
+        assert!(cfg.contains("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"));
+        assert!(cfg.contains("MATCH,AGY_EXIT"));
+        // Leaf node routing strips noisy background url-test group
+        assert!(!cfg.contains("自动选择"));
+
+        let acc = AntigravityAccount {
+            id: "acc-1".into(),
+            email: "alice@gmail.com".into(),
+            name: Some("Alice".into()),
+            avatar_url: None,
+            notes: Some("VIP".into()),
+            tags: vec!["pro".into()],
+            token: TokenInfo {
+                access_token: "at".into(),
+                refresh_token: "rt".into(),
+                expires_in: 3600,
+                expiry_timestamp: 9999999,
+                token_type: "Bearer".into(),
+                id_token: None,
+                granted_scopes: None,
+                project_id: None,
+            },
+            quota: None,
+            quota_error: None,
+            subscription_tier: Some("PRO".into()),
+            disabled: false,
+            disabled_reason: None,
+            proxy_config: AccountProxyConfig::default(),
+            created_at: 1,
+            last_used_at: 1,
+            last_switched_at: None,
+        };
+        let tfa = TwoFactorEntry {
+            id: "tfa-1".into(),
+            issuer: "Google".into(),
+            label: "alice@gmail.com".into(),
+            secret: "JBSWY3DPEHPK3PXP".into(),
+            digits: 6,
+            period: 30,
+            algorithm: "SHA1".into(),
+            linked_account_id: Some("acc-1".into()),
+            notes: None,
+            created_at: 1,
+        };
+        let encoded = store::encode_transfer_bundle(&[acc], &[tfa]).expect("encode bundle");
+        let decoded = store::decode_transfer_bundle(&encoded).expect("decode bundle");
+        assert_eq!(decoded.accounts.len(), 1);
+        assert_eq!(decoded.accounts[0].email, "alice@gmail.com");
+        assert_eq!(decoded.two_factor_items.len(), 1);
+
+        let generic = br#"[{"email":"bob@gmail.com","refresh_token":"r2","access_token":"a2"}]"#;
+        let parsed_generic = store::decode_transfer_bundle(generic).expect("decode generic");
+        assert_eq!(parsed_generic.accounts.len(), 1);
+        assert_eq!(parsed_generic.accounts[0].email, "bob@gmail.com");
+        assert_eq!(parsed_generic.accounts[0].token.refresh_token, "r2");
     }
 }

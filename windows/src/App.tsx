@@ -1,17 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  AlertTriangle,
   ArrowDownCircle,
+  CheckCircle2,
   Contrast,
-  Package,
+  Copy as RestoreIcon,
+  Minus,
   Plus,
+  Puzzle,
   Radio,
   RefreshCw,
   Settings,
   ShieldCheck,
+  Sparkles,
+  Square as MaximizeIcon,
   Users,
+  X,
+  Zap,
 } from "lucide-react";
 import { api } from "./api";
-import { AccountsTab } from "./components/AccountsTab";
+import {
+  AccountsTab,
+  type AccountLayoutMode,
+  type AccountQuickFilter,
+  type AccountSortBy,
+} from "./components/AccountsTab";
 import {
   BatchProxyModal,
   EditAccountModal,
@@ -22,6 +37,7 @@ import {
 } from "./components/Modals";
 import { PluginsTab } from "./components/PluginsTab";
 import { ProxyTab } from "./components/ProxyTab";
+import { computeAdaptiveCardVars } from "./components/StudioUI";
 import { TwoFactorTab } from "./components/TwoFactorTab";
 import type {
   AccountProxyConfig,
@@ -29,6 +45,8 @@ import type {
   AppReleaseInfo,
   AppSettings,
   BootstrapPayload,
+  InstalledPlugin,
+  LocalProxyPortMapping,
   OAuthSessionInfo,
   ProxyExitInfo,
   ProxyFailoverSuggestion,
@@ -38,15 +56,27 @@ import type {
 
 type TabId = "accounts" | "proxy" | "twoFactor" | "plugins";
 
+const safeCurrentWindow = () => {
+  try {
+    return getCurrentWindow();
+  } catch {
+    return null;
+  }
+};
+
 export default function App() {
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>("accounts");
   const [searchText, setSearchText] = useState("");
-  const [sortBy, setSortBy] = useState<"default" | "email" | "quota" | "recent">("default");
+  const [quickFilter, setQuickFilter] = useState<AccountQuickFilter>("all");
+  const [sortBy, setSortBy] = useState<AccountSortBy>("default");
+  const [layoutMode, setLayoutMode] = useState<AccountLayoutMode>("list");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [refreshingIds, setRefreshingIds] = useState<Set<string>>(new Set());
   const [isRefreshingAll, setIsRefreshingAll] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [totpCodes, setTotpCodes] = useState<Record<string, TwoFactorCode>>({});
   const [exitInfoByAccountId, setExitInfoByAccountId] = useState<Record<string, ProxyExitInfo>>({});
   const [checkingExitIds, setCheckingExitIds] = useState<Set<string>>(new Set());
@@ -55,12 +85,30 @@ export default function App() {
   const [isDownloadingKernel, setIsDownloadingKernel] = useState(false);
   const [isAutoSelecting, setIsAutoSelecting] = useState(false);
   const [failoverSuggestion, setFailoverSuggestion] = useState<ProxyFailoverSuggestion | null>(null);
+  const [busyPortMappingIds, setBusyPortMappingIds] = useState<Set<string>>(new Set());
+  const [exitInfoByMappingId, setExitInfoByMappingId] = useState<Record<string, ProxyExitInfo>>({});
+  const [checkingExitMappingIds, setCheckingExitMappingIds] = useState<Set<string>>(new Set());
+  const [portMappingErrorById, setPortMappingErrorById] = useState<Record<string, string>>({});
+
+  // Plugin state & live log console
   const [busyPlugin, setBusyPlugin] = useState<string | null>(null);
+  const [pluginLogs, setPluginLogs] = useState<string[]>([]);
+  const [pluginLogTitle, setPluginLogTitle] = useState("");
+  const [showPluginLogConsole, setShowPluginLogConsole] = useState(false);
+
+  // Window maximized state
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  // Custom local wallpaper data URL cache
+  const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(null);
 
   // Modals & Popovers
   const [showAppearance, setShowAppearance] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showBatchProxy, setShowBatchProxy] = useState(false);
+  const [showAddProxyModal, setShowAddProxyModal] = useState(false);
+  const [showAdd2FAModal, setShowAdd2FAModal] = useState(false);
+  const [showInstallPluginModal, setShowInstallPluginModal] = useState(false);
   const [switchAccount, setSwitchAccount] = useState<AntigravityAccount | null>(null);
   const [editAccount, setEditAccount] = useState<AntigravityAccount | null>(null);
   const [oauthState, setOauthState] = useState<{
@@ -87,19 +135,35 @@ export default function App() {
 
   const reloadBootstrap = useCallback(async () => {
     try {
+      setBootError(null);
       const data = await api.getBootstrap();
       setBoot(data);
     } catch (e) {
-      notify(String(e), true);
+      const msg = String(e);
+      setBootError(msg);
+      notify(msg, true);
     }
   }, [notify]);
 
   useEffect(() => {
     reloadBootstrap();
+    const win = safeCurrentWindow();
+    win?.isMaximized().then(setIsMaximized).catch(() => {});
+
+    const unlistenResize = win
+      ? win.onResized(() => {
+          win.isMaximized().then(setIsMaximized).catch(() => {});
+        })
+      : Promise.resolve(() => {});
+
+    const unlistenPluginLog = listen<string>("plugin-log", (event) => {
+      setPluginLogs((prev) => [...prev.slice(-240), event.payload]);
+    }).catch(() => () => {});
+
     // Silent update check 4s after startup
     const t = window.setTimeout(async () => {
       try {
-        const rel = await api.checkForUpdates();
+        const rel = await api.checkForUpdates(false);
         if (rel) {
           setAvailableUpdate(rel);
           setShowUpdateModal(true);
@@ -108,8 +172,35 @@ export default function App() {
         // silent
       }
     }, 4000);
-    return () => window.clearTimeout(t);
+
+    return () => {
+      window.clearTimeout(t);
+      unlistenResize.then((f) => f()).catch(() => {});
+      unlistenPluginLog.then((f) => f()).catch(() => {});
+    };
   }, [reloadBootstrap]);
+
+  // Resolve custom wallpaper path when changed
+  const bgPath = boot?.state.settings.backgroundImagePath ?? "";
+  useEffect(() => {
+    const trimmed = bgPath.trim();
+    if (!trimmed || trimmed === "none") {
+      setCustomWallpaperUrl(null);
+      return;
+    }
+    let alive = true;
+    api
+      .readImageDataUrl(trimmed)
+      .then((dataUrl) => {
+        if (alive) setCustomWallpaperUrl(dataUrl);
+      })
+      .catch(() => {
+        if (alive) setCustomWallpaperUrl(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [bgPath]);
 
   // 1-second live TOTP ticker
   useEffect(() => {
@@ -128,7 +219,47 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [boot?.state.twoFactorItems.length]);
 
-  // Background silent auto-refresh timer (default 15 minutes)
+  // 3-second live telemetry & app-only traffic sync (routes, connection counts, appTrackedBytes)
+  useEffect(() => {
+    if (!boot) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const snap = await api.pollTelemetry();
+        if (!alive) return;
+        setBoot((prev) => {
+          if (!prev) return prev;
+          const updatedSources = prev.state.settings.mihomoSources.map((s) => {
+            const nextBytes = snap.appTrackedBytesBySource[s.id];
+            return typeof nextBytes === "number" && nextBytes !== s.appTrackedBytes
+              ? { ...s, appTrackedBytes: nextBytes }
+              : s;
+          });
+          return {
+            ...prev,
+            routes: snap.routes,
+            antigravityRunning: snap.antigravityRunning,
+            state: {
+              ...prev.state,
+              settings: {
+                ...prev.state.settings,
+                mihomoSources: updatedSources,
+              },
+            },
+          };
+        });
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    const timer = window.setInterval(poll, 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [Boolean(boot)]);
+
+  // Background silent auto-refresh timer
   const autoRefreshMinutes = boot?.state.settings.autoRefreshMinutes ?? 15;
   useEffect(() => {
     if (!boot || autoRefreshMinutes <= 0 || boot.state.accounts.length === 0) return;
@@ -162,6 +293,8 @@ export default function App() {
     if (!boot) return [];
     const q = searchText.trim().toLowerCase();
     let list = boot.state.accounts.filter((a) => {
+      if (quickFilter === "active" && currentAccount?.id !== a.id) return false;
+      if (quickFilter === "issues" && !a.disabled && !a.quotaError) return false;
       if (!q) return true;
       return (
         a.email.toLowerCase().includes(q) ||
@@ -188,7 +321,7 @@ export default function App() {
       });
     }
     return list;
-  }, [boot, searchText, sortBy, currentAccount]);
+  }, [boot, searchText, quickFilter, sortBy, currentAccount]);
 
   const beginOAuth = async (target?: AntigravityAccount | null) => {
     setOauthState({ open: true, targetAccount: target ?? null, session: null, busy: true, error: null });
@@ -210,6 +343,7 @@ export default function App() {
     launchAfter: boolean
   ) => {
     setIsSwitching(true);
+    setSwitchError(null);
     try {
       const outcome = await api.switchAndLaunch(account.id, client, launchAfter);
       setBoot((prev) => (prev ? { ...prev, state: outcome.state, routes: outcome.routes } : prev));
@@ -219,9 +353,14 @@ export default function App() {
       } else {
         setSwitchAccount(null);
         const portHint = outcome.proxyPort ? ` · 代理 127.0.0.1:${outcome.proxyPort}` : "";
-        notify(`已切换并启动：${account.email}${portHint}`);
+        notify(
+          launchAfter
+            ? `已切换并启动：${account.email}${portHint}`
+            : `已切换账号凭据：${account.email}`
+        );
       }
     } catch (e) {
+      setSwitchError(String(e));
       notify(String(e), true);
     } finally {
       setIsSwitching(false);
@@ -261,10 +400,11 @@ export default function App() {
     }
   };
 
-  const saveOpacity = async (patch: Partial<AppSettings>) => {
+  const patchSettings = async (patch: Partial<AppSettings>, persist = true) => {
     if (!boot) return;
     const nextSettings = { ...boot.state.settings, ...patch };
     setBoot({ ...boot, state: { ...boot.state, settings: nextSettings } });
+    if (!persist) return;
     try {
       const updated = await api.saveSettings(nextSettings);
       setBoot(updated);
@@ -273,10 +413,80 @@ export default function App() {
     }
   };
 
+  const handleInstallPluginGitHub = async (repoUrl: string, label?: string) => {
+    setBusyPlugin(label ?? repoUrl);
+    setPluginLogs([]);
+    setPluginLogTitle(`正在安装 / 更新插件：${label ?? repoUrl}`);
+    setShowPluginLogConsole(true);
+    try {
+      const [list, name] = await api.installPlugin(repoUrl);
+      setBoot((prev) => (prev ? { ...prev, installedPlugins: list } : prev));
+      notify(`插件「${name}」安装成功，重启 Antigravity 生效`);
+    } catch (e) {
+      setPluginLogs((prev) => [...prev, `ERROR: ${String(e)}`]);
+      notify(String(e), true);
+    } finally {
+      setBusyPlugin(null);
+    }
+  };
+
+  const handleInstallPluginLocal = async (folderPath: string) => {
+    setBusyPlugin(folderPath);
+    setPluginLogs([]);
+    setPluginLogTitle(`正在从本地目录安装插件`);
+    setShowPluginLogConsole(true);
+    try {
+      const [list, name] = await api.installPluginLocal(folderPath);
+      setBoot((prev) => (prev ? { ...prev, installedPlugins: list } : prev));
+      notify(`本地插件「${name}」安装成功，重启 Antigravity 生效`);
+    } catch (e) {
+      setPluginLogs((prev) => [...prev, `ERROR: ${String(e)}`]);
+      notify(String(e), true);
+    } finally {
+      setBusyPlugin(null);
+    }
+  };
+
+  const handleUninstallPlugin = async (plugin: InstalledPlugin, purgeData: boolean) => {
+    setBusyPlugin(plugin.id);
+    setPluginLogs([]);
+    setPluginLogTitle(`正在卸载插件：${plugin.displayName}`);
+    setShowPluginLogConsole(true);
+    try {
+      const list = await api.uninstallPlugin(plugin.id, purgeData);
+      setBoot((prev) => (prev ? { ...prev, installedPlugins: list } : prev));
+      notify(`已卸载插件「${plugin.displayName}」`);
+    } catch (e) {
+      setPluginLogs((prev) => [...prev, `ERROR: ${String(e)}`]);
+      notify(String(e), true);
+    } finally {
+      setBusyPlugin(null);
+    }
+  };
+
   if (!boot) {
     return (
-      <div className="app-shell" style={{ alignItems: "center", justifyContent: "center" }}>
-        <div style={{ color: "var(--ink-secondary)" }}>正在加载哈基米账号管理助手...</div>
+      <div
+        className="app-shell"
+        style={{ alignItems: "center", justifyContent: "center", gap: 12, padding: 24 }}
+        data-tauri-drag-region
+      >
+        <div className="brand-badge" style={{ width: 42, height: 42 }}>
+          <Zap size={20} fill="currentColor" strokeWidth={2.5} />
+        </div>
+        <div style={{ color: "var(--ink-primary)", fontWeight: 700, fontSize: 15 }}>
+          {bootError ? "初始化加载失败" : "正在加载哈基米账号管理助手..."}
+        </div>
+        {bootError && (
+          <>
+            <div style={{ color: "var(--coral)", fontSize: 12, maxWidth: 460, textAlign: "center" }}>
+              {bootError}
+            </div>
+            <button className="btn btn-primary capsule" onClick={reloadBootstrap}>
+              重试加载
+            </button>
+          </>
+        )}
       </div>
     );
   }
@@ -286,170 +496,334 @@ export default function App() {
     boot.routes.find((r) => currentAccount && r.routeKey === `account:${currentAccount.id}`) ||
     boot.routes[0];
 
-  const wallpaperUrl =
-    settings.backgroundImagePath === "none" ? null : "/default-wallpaper.jpg";
+  const wallpaperSrc =
+    settings.backgroundImagePath === "none"
+      ? null
+      : settings.backgroundImagePath.trim() === ""
+      ? "/default-wallpaper.jpg"
+      : customWallpaperUrl ?? "/default-wallpaper.jpg";
+
+  const hasWallpaper = wallpaperSrc !== null;
+  const adaptiveVars = computeAdaptiveCardVars(settings.cardOpacity, hasWallpaper);
+  const isBoundLive = Boolean(activeRoute?.isListening && boot.antigravityRunning);
 
   return (
     <div
       className="app-shell"
       style={
         {
-          "--card-alpha": String(Math.max(0.28, Math.min(0.95, settings.cardOpacity))),
+          ...adaptiveVars,
           "--bg-alpha": String(Math.max(0.05, Math.min(1, settings.backgroundOpacity))),
         } as React.CSSProperties
       }
     >
-      {wallpaperUrl && (
+      {/* Subtle Dual Ambient Glow (macOS MainView.swift parity) */}
+      <div className="bg-glow-layer" />
+
+      {/* Built-in or Custom Local Wallpaper (Zero blur, zero dark vignette washout) */}
+      {wallpaperSrc && (
         <div
           className="wallpaper-layer"
           style={{
-            backgroundImage: `url(${wallpaperUrl})`,
-            opacity: settings.backgroundOpacity,
+            backgroundImage: `url("${wallpaperSrc}")`,
+            opacity: Math.max(0.05, Math.min(1, settings.backgroundOpacity)),
           }}
         />
       )}
-      <div className="wallpaper-vignette" />
 
       <div className="shell-foreground">
-        {/* Top Bar */}
-        <header className="topbar">
-          <div className="brand-group">
-            <div className="brand-badge">⚡</div>
-            <div>
-              <div className="brand-title">哈基米账号管理助手</div>
-              <div className="brand-sub">
-                {activeRoute && activeRoute.isListening
-                  ? `● 代理 :${activeRoute.port}`
-                  : `v${boot.appVersion} · Windows`}
+        {/* Seamless Frameless Top Floating Command Bar (1:1 macOS) */}
+        <header className="topbar" data-tauri-drag-region>
+          {/* Left: Brand Emblem & Optional Active Tunnel Pill */}
+          <div className="brand-group" data-tauri-drag-region>
+            <div className="brand-badge" data-tauri-drag-region>
+              <Zap size={13} fill="currentColor" strokeWidth={2.5} />
+            </div>
+            <div data-tauri-drag-region>
+              <div className="brand-title" data-tauri-drag-region>
+                哈基米账号管理助手
               </div>
+              {activeRoute && activeRoute.isListening && (
+                <div
+                  className="brand-sub"
+                  style={{ color: isBoundLive ? "var(--mint)" : "var(--amber)" }}
+                  data-tauri-drag-region
+                >
+                  <span
+                    style={{
+                      width: 5,
+                      height: 5,
+                      borderRadius: "50%",
+                      background: isBoundLive ? "var(--mint)" : "var(--amber)",
+                      display: "inline-block",
+                    }}
+                  />
+                  代理 :{activeRoute.port}
+                </div>
+              )}
             </div>
           </div>
 
+          {/* Center: Floating Glass-Bordered Segmented Switcher */}
           <nav className="nav-pills">
             <button
               className={`nav-pill ${tab === "accounts" ? "active" : ""}`}
               onClick={() => setTab("accounts")}
             >
-              <Users size={13} /> 账号工作台
+              <Users size={12.5} /> 账号工作台
               <span className="pill-count">{boot.state.accounts.length}</span>
             </button>
             <button
               className={`nav-pill ${tab === "proxy" ? "active" : ""}`}
               onClick={() => setTab("proxy")}
             >
-              <Radio size={13} /> 代理
-              <span className="pill-count">{settings.mihomoSources.length}</span>
+              <Radio size={12.5} /> 代理
+              <span className="pill-count">
+                {boot.mihomoStatus.isInstalled ? settings.mihomoSources.length : "未装"}
+              </span>
             </button>
             <button
               className={`nav-pill ${tab === "twoFactor" ? "active" : ""}`}
               onClick={() => setTab("twoFactor")}
             >
-              <ShieldCheck size={13} /> 2FA 验证
+              <ShieldCheck size={12.5} /> 2FA 验证
               <span className="pill-count">{boot.state.twoFactorItems.length}</span>
             </button>
             <button
               className={`nav-pill ${tab === "plugins" ? "active" : ""}`}
               onClick={() => setTab("plugins")}
             >
-              <Package size={13} /> 插件管理
+              <Puzzle size={12.5} /> 插件管理
               <span className="pill-count">{boot.installedPlugins.length}</span>
             </button>
           </nav>
 
-          <div className="topbar-actions">
-            {availableUpdate && (
+          {/* Right: Contextual Actions per Tab + Appearance Popover + Settings + Window Controls */}
+          <div className="topbar-right">
+            {tab === "accounts" && (
+              <>
+                <button
+                  className="btn-icon sz-30"
+                  title="刷新全部账号配额"
+                  disabled={isRefreshingAll}
+                  onClick={() => refreshAll(false)}
+                >
+                  <RefreshCw size={13} className={isRefreshingAll ? "spin" : ""} />
+                </button>
+                <button className="btn btn-primary capsule" onClick={() => beginOAuth(null)}>
+                  <Plus size={12.5} strokeWidth={2.8} /> 添加账号
+                </button>
+              </>
+            )}
+
+            {tab === "proxy" && (
               <button
-                className="btn btn-mint mono"
-                style={{ padding: "5px 9px", fontSize: 11 }}
-                onClick={() => setShowUpdateModal(true)}
+                className="btn btn-primary capsule"
+                disabled={!boot.mihomoStatus.isInstalled}
+                onClick={() => setShowAddProxyModal(true)}
+                title={!boot.mihomoStatus.isInstalled ? "请先安装 Mihomo 内核" : "添加代理订阅"}
               >
-                <ArrowDownCircle size={13} /> {availableUpdate.tagName}
+                <Plus size={12.5} strokeWidth={2.8} /> 添加订阅
               </button>
             )}
+
+            {tab === "twoFactor" && (
+              <button
+                className="btn btn-primary capsule"
+                onClick={() => setShowAdd2FAModal(true)}
+              >
+                <Plus size={12.5} strokeWidth={2.8} /> 添加 2FA
+              </button>
+            )}
+
+            {tab === "plugins" && (
+              <>
+                <button
+                  className="btn-icon sz-30"
+                  title="重新扫描 ~/.gemini/config/plugins"
+                  onClick={async () => {
+                    const list = await api.refreshPlugins();
+                    setBoot((prev) => (prev ? { ...prev, installedPlugins: list } : prev));
+                    notify("已重新扫描插件目录");
+                  }}
+                >
+                  <RefreshCw size={13} />
+                </button>
+                <button
+                  className="btn btn-primary capsule"
+                  disabled={busyPlugin !== null}
+                  onClick={() => setShowInstallPluginModal(true)}
+                >
+                  <Plus size={12.5} strokeWidth={2.8} /> 安装插件
+                </button>
+              </>
+            )}
+
+            {availableUpdate && (
+              <button
+                className="btn btn-mint capsule mono"
+                style={{ padding: "5px 9px", fontSize: 11 }}
+                title={`发现新版本 ${availableUpdate.tagName}，点击查看更新`}
+                onClick={() => setShowUpdateModal(true)}
+              >
+                <ArrowDownCircle size={12.5} /> v{availableUpdate.version}
+              </button>
+            )}
+
             <button
-              className="btn-icon"
-              title="刷新全部配额"
-              disabled={isRefreshingAll}
-              onClick={() => refreshAll(false)}
-            >
-              <RefreshCw size={13} className={isRefreshingAll ? "spin" : ""} />
-            </button>
-            <button className="btn btn-primary" onClick={() => beginOAuth(null)}>
-              <Plus size={13} /> 添加账号
-            </button>
-            <button
-              className="btn-icon"
-              title="调节壁纸与卡片透明度"
+              className="btn-icon sz-30"
+              title="快捷调节壁纸与卡片透明度"
               onClick={() => setShowAppearance((v) => !v)}
             >
-              <Contrast size={14} />
-            </button>
-            <button className="btn-icon" title="应用设置" onClick={() => setShowSettings(true)}>
-              <Settings size={14} />
+              <Contrast size={13.5} />
             </button>
 
+            <button
+              className="btn-icon sz-30"
+              title="应用设置（启动路径、壁纸与代理）"
+              onClick={() => setShowSettings(true)}
+            >
+              <Settings size={13.5} />
+            </button>
+
+            {/* Quick Appearance Popover (1:1 macOS MainView.swift) */}
             {showAppearance && (
-              <div className="popover">
-                <div style={{ fontWeight: 700, fontSize: 12.5 }}>外观与透明度</div>
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
-                    <span>壁纸不透明度</span>
-                    <span className="mono" style={{ color: "var(--amber)" }}>
-                      {Math.round(settings.backgroundOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={1}
-                    step={0.02}
-                    style={{ width: "100%" }}
-                    value={settings.backgroundOpacity}
-                    onChange={(e) => saveOpacity({ backgroundOpacity: Number(e.target.value) })}
-                  />
+              <div className="popover" onClick={(e) => e.stopPropagation()}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Sparkles size={14} color="#ff6f30" />
+                  <span style={{ fontWeight: 700, fontSize: 13 }}>外观与透明度</span>
+                  <div style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "var(--solar)",
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                    onClick={() => {
+                      setShowAppearance(false);
+                      setShowSettings(true);
+                    }}
+                  >
+                    换壁纸
+                  </button>
                 </div>
-                <div>
+
+                {hasWallpaper ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                      <span style={{ color: "var(--ink-secondary)" }}>背景壁纸不透明度</span>
+                      <span className="mono" style={{ color: "var(--amber)", fontWeight: 600 }}>
+                        {Math.round(settings.backgroundOpacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      className="studio-slider"
+                      min={0.05}
+                      max={1}
+                      step={0.01}
+                      value={settings.backgroundOpacity}
+                      onChange={(e) =>
+                        patchSettings({ backgroundOpacity: Number(e.target.value) }, false)
+                      }
+                      onMouseUp={(e) =>
+                        patchSettings({
+                          backgroundOpacity: Number((e.target as HTMLInputElement).value),
+                        })
+                      }
+                    />
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 11.5, color: "var(--ink-muted)", lineHeight: 1.5 }}>
+                    当前已关闭壁纸（纯色暗黑模式），可在「设置」中恢复默认壁纸或选择自定义图片。
+                  </div>
+                )}
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
-                    <span>卡片不透明度</span>
-                    <span className="mono" style={{ color: "var(--mint)" }}>
+                    <span style={{ color: "var(--ink-secondary)" }}>卡片与顶栏不透明度</span>
+                    <span className="mono" style={{ color: "var(--mint)", fontWeight: 600 }}>
                       {Math.round(settings.cardOpacity * 100)}%
                     </span>
                   </div>
                   <input
                     type="range"
-                    min={0.28}
-                    max={0.95}
-                    step={0.02}
-                    style={{ width: "100%" }}
+                    className="studio-slider mint"
+                    min={0.25}
+                    max={1}
+                    step={0.01}
                     value={settings.cardOpacity}
-                    onChange={(e) => saveOpacity({ cardOpacity: Number(e.target.value) })}
+                    onChange={(e) => patchSettings({ cardOpacity: Number(e.target.value) }, false)}
+                    onMouseUp={(e) =>
+                      patchSettings({
+                        cardOpacity: Number((e.target as HTMLInputElement).value),
+                      })
+                    }
                   />
                 </div>
+
+                {/* 3 Presets: 通透 / 均衡 / 深邃 */}
                 <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    className="btn btn-secondary"
-                    style={{ flex: 1, fontSize: 11 }}
-                    onClick={() => saveOpacity({ backgroundImagePath: "" })}
-                  >
-                    默认壁纸
-                  </button>
-                  <button
-                    className="btn btn-secondary"
-                    style={{ flex: 1, fontSize: 11 }}
-                    onClick={() => saveOpacity({ backgroundImagePath: "none" })}
-                  >
-                    纯黑背景
-                  </button>
+                  {(
+                    [
+                      ["通透", 0.78, 0.56],
+                      ["均衡", 0.55, 0.78],
+                      ["深邃", 0.32, 0.94],
+                    ] as [string, number, number][]
+                  ).map(([label, bg, card]) => (
+                    <button
+                      key={label}
+                      className="btn btn-secondary compact"
+                      style={{ flex: 1, fontSize: 11 }}
+                      onClick={() => patchSettings({ backgroundOpacity: bg, cardOpacity: card })}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
+
+            {/* Windows Frameless Caption Controls */}
+            <div className="win-divider" />
+            <div className="win-controls">
+              <button
+                className="win-btn"
+                title="最小化"
+                onClick={() => safeCurrentWindow()?.minimize()}
+              >
+                <Minus size={13} />
+              </button>
+              <button
+                className="win-btn"
+                title={isMaximized ? "还原窗口" : "最大化"}
+                onClick={() => safeCurrentWindow()?.toggleMaximize()}
+              >
+                {isMaximized ? <RestoreIcon size={11.5} /> : <MaximizeIcon size={11.5} />}
+              </button>
+              <button
+                className="win-btn close"
+                title="关闭窗口"
+                onClick={() => safeCurrentWindow()?.close()}
+              >
+                <X size={14} />
+              </button>
+            </div>
           </div>
         </header>
 
         {/* Main Scroll Area */}
-        <main className="content-scroll" onClick={() => showAppearance && setShowAppearance(false)}>
+        <main
+          className="content-scroll"
+          onClick={() => showAppearance && setShowAppearance(false)}
+        >
           {tab === "accounts" && (
             <AccountsTab
+              totalAccountCount={boot.state.accounts.length}
               accounts={filteredAccounts}
               currentAccount={currentAccount}
               settings={settings}
@@ -459,14 +833,20 @@ export default function App() {
               exitInfoByAccountId={exitInfoByAccountId}
               checkingExitIds={checkingExitIds}
               refreshingIds={refreshingIds}
+              isRefreshingAll={isRefreshingAll}
               selectedIds={selectedIds}
               searchText={searchText}
               onSearchTextChange={setSearchText}
+              quickFilter={quickFilter}
+              onQuickFilterChange={setQuickFilter}
               sortBy={sortBy}
               onSortByChange={setSortBy}
+              layoutMode={layoutMode}
+              onLayoutModeChange={setLayoutMode}
               recommendedBest={boot.recommendedBest}
               failoverSuggestion={failoverSuggestion}
               isSwitching={isSwitching}
+              antigravityRunning={boot.antigravityRunning}
               onToggleSelect={(id) =>
                 setSelectedIds((prev) => {
                   const n = new Set(prev);
@@ -476,17 +856,24 @@ export default function App() {
                 })
               }
               onToggleSelectAll={() =>
-                setSelectedIds((prev) =>
-                  prev.size === filteredAccounts.length
-                    ? new Set()
-                    : new Set(filteredAccounts.map((a) => a.id))
-                )
+                setSelectedIds((prev) => {
+                  const visibleIds = filteredAccounts.map((a) => a.id);
+                  const allIn =
+                    visibleIds.length > 0 && visibleIds.every((id) => prev.has(id));
+                  const next = new Set(prev);
+                  if (allIn) visibleIds.forEach((id) => next.delete(id));
+                  else visibleIds.forEach((id) => next.add(id));
+                  return next;
+                })
               }
               onClearSelection={() => setSelectedIds(new Set())}
               onOpenBatchProxy={() => setShowBatchProxy(true)}
               onRefreshAccount={refreshOne}
               onRefreshSelected={() => refreshAll(true)}
-              onOpenSwitch={(acc) => setSwitchAccount(acc)}
+              onOpenSwitch={(acc) => {
+                setSwitchError(null);
+                setSwitchAccount(acc);
+              }}
               onQuickLaunch={(acc, client) => performSwitch(acc, client, true)}
               onSmartSwitchBest={() => {
                 const best = boot.recommendedBest;
@@ -517,7 +904,7 @@ export default function App() {
                   setExitInfoByAccountId((prev) => ({ ...prev, [acc.id]: info }));
                   notify(
                     info.isRestrictedRegion
-                      ? `⚠️ 出口地区 ${info.flagEmoji} ${info.countryName} (${info.ip}) 可能受限`
+                      ? `出口地区 ${info.flagEmoji} ${info.countryName} (${info.ip}) 可能受限`
                       : `出口验真通过：${info.compactBadge}`,
                     info.isRestrictedRegion
                   );
@@ -532,12 +919,12 @@ export default function App() {
                 }
               }}
               onCopyProxyEnv={(port) => {
-                const cmd = `$env:HTTP_PROXY="http://127.0.0.1:${port}"; $env:HTTPS_PROXY="http://127.0.0.1:${port}"; $env:ALL_PROXY="socks5h://127.0.0.1:${port}"`;
+                const cmd = `$env:http_proxy="socks5h://127.0.0.1:${port}"; $env:https_proxy="http://127.0.0.1:${port}"; $env:all_proxy="socks5h://127.0.0.1:${port}"; $env:no_proxy="127.0.0.1,127.0.0.0/8,localhost,::1,::1/128"`;
                 navigator.clipboard.writeText(cmd);
                 notify(`已复制 PowerShell 代理命令（127.0.0.1:${port}）`);
               }}
               onSetAutoRefresh={(mins) => {
-                saveOpacity({ autoRefreshMinutes: mins });
+                patchSettings({ autoRefreshMinutes: mins });
                 notify(mins > 0 ? `已开启每 ${mins} 分钟后台静默刷新额度` : "已关闭自动刷新额度");
               }}
               onApplyFailover={async (s) => {
@@ -558,6 +945,34 @@ export default function App() {
               }}
               onDismissFailover={() => setFailoverSuggestion(null)}
               onAddAccount={() => beginOAuth(null)}
+              onImportAccounts={async () => {
+                try {
+                  const res = await api.importAccountsFromFiles();
+                  if (res.cancelled) return;
+                  setBoot(res.bootstrap);
+                  if (res.added > 0 || res.updated > 0 || res.twoFactorAdded > 0) {
+                    const tfaHint = res.twoFactorAdded > 0 ? `，2FA +${res.twoFactorAdded}` : "";
+                    notify(`导入完成：新增 ${res.added} 个，更新 ${res.updated} 个账号${tfaHint}`);
+                  } else if (res.errors.length > 0) {
+                    notify(`导入失败：${res.errors[0]}`, true);
+                  } else {
+                    notify("所选文件中没有新的账号或 2FA 数据");
+                  }
+                } catch (e) {
+                  notify(`导入账号失败：${String(e)}`, true);
+                }
+              }}
+              onExportAccounts={async (onlySelected) => {
+                try {
+                  const ids = onlySelected ? Array.from(selectedIds) : [];
+                  const res = await api.exportAccountsToFile(ids);
+                  if (res.cancelled) return;
+                  const modeText = onlySelected && ids.length > 0 ? "批量导出" : "导出";
+                  notify(`已${modeText} ${res.count} 个账号至 ${res.fileName}`);
+                } catch (e) {
+                  notify(`导出账号失败：${String(e)}`, true);
+                }
+              }}
             />
           )}
 
@@ -567,10 +982,17 @@ export default function App() {
               accounts={boot.state.accounts}
               currentAccount={currentAccount}
               mihomoStatus={boot.mihomoStatus}
+              routes={boot.routes}
               globalExitInfo={globalExitInfo}
+              exitInfoByMappingId={exitInfoByMappingId}
+              checkingExitMappingIds={checkingExitMappingIds}
+              busyPortMappingIds={busyPortMappingIds}
+              portMappingErrorById={portMappingErrorById}
               isDownloadingKernel={isDownloadingKernel}
               isCheckingGlobalExit={isCheckingGlobalExit}
               isAutoSelecting={isAutoSelecting}
+              showAddModal={showAddProxyModal}
+              onSetShowAddModal={setShowAddProxyModal}
               onDownloadKernel={async () => {
                 setIsDownloadingKernel(true);
                 try {
@@ -581,6 +1003,30 @@ export default function App() {
                   notify(String(e), true);
                 } finally {
                   setIsDownloadingKernel(false);
+                }
+              }}
+              onImportLocalKernel={async () => {
+                try {
+                  const picked = await api.pickFile(
+                    "选择 Mihomo 官方压缩包 (.zip / .gz) 或 mihomo.exe",
+                    "Mihomo 内核文件",
+                    ["exe", "zip", "gz"]
+                  );
+                  if (!picked) return;
+                  const status = await api.importLocalMihomoKernel(picked);
+                  setBoot((prev) => (prev ? { ...prev, mihomoStatus: status } : prev));
+                  notify("本地 Mihomo 内核导入成功");
+                } catch (e) {
+                  notify(String(e), true);
+                }
+              }}
+              onRefreshKernelStatus={async () => {
+                try {
+                  const status = await api.refreshMihomoStatus();
+                  setBoot((prev) => (prev ? { ...prev, mihomoStatus: status } : prev));
+                  notify(status.isInstalled ? `已检测到 Mihomo ${status.version ?? ""}` : "未检测到 Mihomo 内核");
+                } catch (e) {
+                  notify(String(e), true);
                 }
               }}
               onAddSubscription={async (input, customName) => {
@@ -607,6 +1053,15 @@ export default function App() {
                 setBoot(next);
                 notify("已删除代理订阅");
               }}
+              onResetSourceAppTraffic={async (sourceId) => {
+                try {
+                  const next = await api.resetSourceAppTraffic(sourceId);
+                  setBoot(next);
+                  notify("已清零该订阅的本工具流量统计");
+                } catch (e) {
+                  notify(String(e), true);
+                }
+              }}
               onTestNode={async (sourceId, nodeName) => {
                 try {
                   const ms = await api.testMihomoNodeDelay(sourceId, nodeName);
@@ -616,24 +1071,42 @@ export default function App() {
                   notify(String(e), true);
                 }
               }}
+              onTestNodesBatch={async (sourceId, nodeNames, label) => {
+                if (nodeNames.length === 0) return;
+                notify(`开始测速「${label}」（共 ${nodeNames.length} 个节点）...`);
+                try {
+                  const next = await api.testMihomoNodesBatch(sourceId, nodeNames);
+                  setBoot(next);
+                  notify(`已完成「${label}」全部节点测速`);
+                } catch (e) {
+                  notify(String(e), true);
+                }
+              }}
               onSetGlobalNode={async (sourceId, nodeName) => {
                 const next = await api.setGlobalMihomoNode(sourceId, nodeName);
                 setBoot(next);
-                notify(`已将 ${nodeName} 设为全局默认节点`);
+                notify(
+                  nodeName ? `已将 ${nodeName} 设为全局默认出口` : "已清除全局默认出口（跟随系统网络）"
+                );
               }}
-              onAssignNodeToAccount={async (accountId, sourceId, nodeName) => {
-                const acc = boot.state.accounts.find((a) => a.id === accountId);
-                if (!acc) return;
-                const next = await api.updateAccount({
-                  ...acc,
-                  proxyConfig: {
+              onAssignNodeToAccounts={async (accountIds, sourceId, nodeName, alsoSetGlobal) => {
+                let nextBoot = boot;
+                if (accountIds.length > 0) {
+                  nextBoot = await api.applyBatchProxy(accountIds, {
                     mode: "mihomoNode",
                     mihomoSourceId: sourceId,
                     mihomoNodeName: nodeName,
-                  },
-                });
-                setBoot(next);
-                notify(`已将 ${nodeName} 绑定至 ${acc.email}`);
+                  });
+                }
+                if (alsoSetGlobal) {
+                  nextBoot = await api.setGlobalMihomoNode(sourceId, nodeName);
+                }
+                setBoot(nextBoot);
+                notify(
+                  accountIds.length > 0
+                    ? `已将「${nodeName}」分配给 ${accountIds.length} 个账号${alsoSetGlobal ? "并设为全局默认" : ""}`
+                    : `已将「${nodeName}」设为全局默认出口`
+                );
               }}
               onCheckGlobalExit={async () => {
                 setIsCheckingGlobalExit(true);
@@ -659,6 +1132,129 @@ export default function App() {
                   setIsAutoSelecting(false);
                 }
               }}
+              onAddOrStartPortMapping={async (sourceId, nodeName) => {
+                try {
+                  const [next, mapping] = await api.addOrStartPortMapping(sourceId, nodeName);
+                  setBoot(next);
+                  setPortMappingErrorById((prev) => {
+                    const cp = { ...prev };
+                    delete cp[mapping.id];
+                    return cp;
+                  });
+                  const socksUrl = `socks5://127.0.0.1:${mapping.port}`;
+                  navigator.clipboard.writeText(socksUrl);
+                  notify(`已映射 ${nodeName} → 127.0.0.1:${mapping.port}，并复制 Socks5 地址`);
+                } catch (e) {
+                  notify(`启动端口映射失败：${String(e)}`, true);
+                }
+              }}
+              onTogglePortMapping={async (mapping: LocalProxyPortMapping, enabled: boolean) => {
+                setBusyPortMappingIds((s) => new Set(s).add(mapping.id));
+                try {
+                  const next = await api.togglePortMapping(mapping.id, enabled);
+                  setBoot(next);
+                  setPortMappingErrorById((prev) => {
+                    const cp = { ...prev };
+                    delete cp[mapping.id];
+                    return cp;
+                  });
+                  notify(
+                    enabled
+                      ? `已启动本地代理端口 127.0.0.1:${mapping.port}`
+                      : `已停用本地代理端口 127.0.0.1:${mapping.port}`
+                  );
+                } catch (e) {
+                  setPortMappingErrorById((prev) => ({ ...prev, [mapping.id]: String(e) }));
+                  notify(String(e), true);
+                } finally {
+                  setBusyPortMappingIds((s) => {
+                    const n = new Set(s);
+                    n.delete(mapping.id);
+                    return n;
+                  });
+                }
+              }}
+              onUpdatePortMapping={async (mapping, newPort, newLabel) => {
+                setBusyPortMappingIds((s) => new Set(s).add(mapping.id));
+                try {
+                  const next = await api.updatePortMapping(mapping.id, newPort, newLabel);
+                  setBoot(next);
+                  setPortMappingErrorById((prev) => {
+                    const cp = { ...prev };
+                    delete cp[mapping.id];
+                    return cp;
+                  });
+                  notify(`已更新端口映射为 127.0.0.1:${newPort}`);
+                } catch (e) {
+                  setPortMappingErrorById((prev) => ({ ...prev, [mapping.id]: String(e) }));
+                  notify(String(e), true);
+                  throw e;
+                } finally {
+                  setBusyPortMappingIds((s) => {
+                    const n = new Set(s);
+                    n.delete(mapping.id);
+                    return n;
+                  });
+                }
+              }}
+              onDeletePortMapping={async (mapping) => {
+                try {
+                  const next = await api.deletePortMapping(mapping.id);
+                  setBoot(next);
+                  setExitInfoByMappingId((prev) => {
+                    const cp = { ...prev };
+                    delete cp[mapping.id];
+                    return cp;
+                  });
+                  setPortMappingErrorById((prev) => {
+                    const cp = { ...prev };
+                    delete cp[mapping.id];
+                    return cp;
+                  });
+                  notify(`已移除端口映射 127.0.0.1:${mapping.port}`);
+                } catch (e) {
+                  notify(String(e), true);
+                }
+              }}
+              onCheckPortMappingExit={async (mapping) => {
+                setCheckingExitMappingIds((s) => new Set(s).add(mapping.id));
+                try {
+                  const info = await api.checkPortMappingExitIp(mapping.id);
+                  setExitInfoByMappingId((prev) => ({ ...prev, [mapping.id]: info }));
+                  notify(
+                    info.isRestrictedRegion
+                      ? `端口 :${mapping.port} 出口 ${info.flagEmoji} ${info.countryName}（${info.ip}）可能受限`
+                      : `端口 :${mapping.port} 出口验真：${info.compactBadge}`,
+                    info.isRestrictedRegion
+                  );
+                } catch (e) {
+                  notify(`端口 :${mapping.port} ${String(e)}`, true);
+                } finally {
+                  setCheckingExitMappingIds((s) => {
+                    const n = new Set(s);
+                    n.delete(mapping.id);
+                    return n;
+                  });
+                }
+              }}
+              onCopyBitBrowserProxy={(mapping, scheme) => {
+                const value =
+                  scheme === "http"
+                    ? `http://127.0.0.1:${mapping.port}`
+                    : `socks5://127.0.0.1:${mapping.port}`;
+                navigator.clipboard.writeText(value);
+                notify(`已复制 ${value}（可直接粘贴至比特浏览器「代理主机」框）`);
+              }}
+              onCopyAllEnabledPortMappings={() => {
+                const active = (settings.localPortMappings ?? []).filter((m) => m.enabled);
+                if (active.length === 0) {
+                  notify("暂无已启用的本地端口映射", true);
+                  return;
+                }
+                const text = active.map((m) => `socks5://127.0.0.1:${m.port}`).join("\n");
+                navigator.clipboard.writeText(text);
+                notify(`已批量复制 ${active.length} 条 Socks5 代理地址`);
+              }}
             />
           )}
 
@@ -667,15 +1263,27 @@ export default function App() {
               items={boot.state.twoFactorItems}
               codes={totpCodes}
               accounts={boot.state.accounts}
+              showAddModal={showAdd2FAModal}
+              onSetShowAddModal={setShowAdd2FAModal}
               onImport={async (raw, issuer, label, linkedId) => {
                 try {
-                  const [next, added] = await api.importTwoFactor(raw, issuer, label, linkedId || null);
+                  const [next, added] = await api.importTwoFactor(
+                    raw,
+                    issuer,
+                    label,
+                    linkedId || null
+                  );
                   setBoot(next);
                   notify(`已成功导入 ${added} 条 2FA 密钥`);
                 } catch (e) {
                   notify(String(e), true);
                   throw e;
                 }
+              }}
+              onSaveEntry={async (entry) => {
+                const next = await api.saveTwoFactor(entry);
+                setBoot(next);
+                notify("已保存 2FA 验证器");
               }}
               onDelete={async (id) => {
                 const next = await api.deleteTwoFactor(id);
@@ -689,6 +1297,7 @@ export default function App() {
                   notify(`已复制验证码：${code}`);
                 }
               }}
+              onNotify={notify}
             />
           )}
 
@@ -697,6 +1306,17 @@ export default function App() {
               plugins={boot.installedPlugins}
               nodeVersion={boot.nodeVersion}
               busyPlugin={busyPlugin}
+              pluginLogs={pluginLogs}
+              pluginLogTitle={pluginLogTitle}
+              showLogConsole={showPluginLogConsole}
+              showInstallModal={showInstallPluginModal}
+              onSetShowLogConsole={setShowPluginLogConsole}
+              onSetShowInstallModal={setShowInstallPluginModal}
+              onRefreshPlugins={async () => {
+                const list = await api.refreshPlugins();
+                setBoot((prev) => (prev ? { ...prev, installedPlugins: list } : prev));
+                notify("已刷新已安装插件列表");
+              }}
               onToggle={async (id, enabled) => {
                 try {
                   const list = await api.togglePlugin(id, enabled);
@@ -706,28 +1326,12 @@ export default function App() {
                   notify(String(e), true);
                 }
               }}
-              onInstall={async (repoUrl) => {
-                setBusyPlugin(repoUrl);
-                try {
-                  const [list, name] = await api.installPlugin(repoUrl);
-                  setBoot((prev) => (prev ? { ...prev, installedPlugins: list } : prev));
-                  notify(`插件「${name}」安装成功，重启 Antigravity 生效`);
-                } catch (e) {
-                  notify(String(e), true);
-                } finally {
-                  setBusyPlugin(null);
-                }
-              }}
-              onUninstall={async (id) => {
-                try {
-                  const list = await api.uninstallPlugin(id);
-                  setBoot((prev) => (prev ? { ...prev, installedPlugins: list } : prev));
-                  notify("已卸载插件");
-                } catch (e) {
-                  notify(String(e), true);
-                }
-              }}
+              onInstallGitHub={handleInstallPluginGitHub}
+              onInstallLocal={handleInstallPluginLocal}
+              onUninstall={handleUninstallPlugin}
               onOpenFolder={() => api.openPluginsFolder()}
+              onOpenPath={(p) => api.openPath(p)}
+              onOpenUrl={(u) => api.openUrl(u)}
             />
           )}
         </main>
@@ -762,8 +1366,11 @@ export default function App() {
       {switchAccount && (
         <SwitchLaunchModal
           account={switchAccount}
-          defaultClient={settings.defaultClient}
+          settings={settings}
           busy={isSwitching}
+          error={switchError}
+          onSavePaths={(patch) => patchSettings(patch, true)}
+          onDetectPaths={() => api.detectClientPaths()}
           onConfirm={(client, launch) => performSwitch(switchAccount, client, launch)}
           onClose={() => setSwitchAccount(null)}
         />
@@ -802,12 +1409,14 @@ export default function App() {
         <SettingsModal
           settings={settings}
           appVersion={boot.appVersion}
+          availableUpdate={availableUpdate}
           checkingUpdate={checkingUpdate}
+          onLivePreviewAppearance={(patch) => patchSettings(patch, false)}
           onDetectPaths={() => api.detectClientPaths()}
           onCheckUpdate={async () => {
             setCheckingUpdate(true);
             try {
-              const rel = await api.checkForUpdates();
+              const rel = await api.checkForUpdates(true);
               if (rel) {
                 setAvailableUpdate(rel);
                 setShowSettings(false);
@@ -821,12 +1430,16 @@ export default function App() {
               setCheckingUpdate(false);
             }
           }}
-          onSave={async (updated) => {
+          onOpenUpdateModal={() => setShowUpdateModal(true)}
+          onOpenReleases={() =>
+            api.openUrl("https://github.com/xaiojie/hakimi-account-manager/releases")
+          }
+          onSave={async (nextSettings) => {
             try {
-              const next = await api.saveSettings(updated);
-              setBoot(next);
+              const updated = await api.saveSettings(nextSettings);
+              setBoot(updated);
               setShowSettings(false);
-              notify("应用设置已保存");
+              notify("设置已保存");
             } catch (e) {
               notify(String(e), true);
             }
@@ -844,19 +1457,37 @@ export default function App() {
             setInstallingUpdate(true);
             try {
               await api.downloadAndInstallUpdate(availableUpdate);
-              notify("已下载校验完成，正在启动 Windows 安装程序...");
+              notify("安装包已下载并校验完成，正在启动安装向导...");
+              setShowUpdateModal(false);
             } catch (e) {
               notify(String(e), true);
             } finally {
               setInstallingUpdate(false);
             }
           }}
+          onSkipVersion={async () => {
+            const next = await api.skipUpdateVersion(availableUpdate.version);
+            setBoot(next);
+            setAvailableUpdate(null);
+            setShowUpdateModal(false);
+            notify(`已跳过版本 ${availableUpdate.tagName}`);
+          }}
           onOpenGitHub={() => api.openUrl(availableUpdate.htmlUrl)}
           onClose={() => setShowUpdateModal(false)}
         />
       )}
 
-      {toast && <div className={`toast ${toast.isError ? "error" : ""}`}>{toast.text}</div>}
+      {/* Toast Banner (1:1 macOS Capsule Toast) */}
+      {toast && (
+        <div className={`toast ${toast.isError ? "error" : ""}`}>
+          {toast.isError ? (
+            <AlertTriangle size={14} color="#f5505b" style={{ flexShrink: 0 }} />
+          ) : (
+            <CheckCircle2 size={14} color="#2dd4a7" style={{ flexShrink: 0 }} />
+          )}
+          <span>{toast.text}</span>
+        </div>
+      )}
     </div>
   );
 }

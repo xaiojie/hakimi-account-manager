@@ -189,13 +189,15 @@ pub fn cancel_active_session() {
 pub async fn start_oauth_session(expected_email: Option<String>) -> Result<OAuthSessionInfo, String> {
     cancel_active_session();
 
-    let listener = TcpListener::bind("127.0.0.1:0")
+    let listener_v4 = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("启动本地 OAuth 回调服务失败: {e}"))?;
-    let port = listener
+    let port = listener_v4
         .local_addr()
         .map_err(|e| format!("读取本地监听端口失败: {e}"))?
         .port();
+    // Best-effort IPv6 loopback listener on the same port so Windows browsers resolving `localhost` to `[::1]` never see ERR_CONNECTION_REFUSED
+    let listener_v6 = TcpListener::bind(("::1", port)).await.ok();
 
     let state = uuid::Uuid::new_v4().simple().to_string();
     let redirect_uri = format!("http://localhost:{port}/oauth-callback");
@@ -213,56 +215,72 @@ pub async fn start_oauth_session(expected_email: Option<String>) -> Result<OAuth
     tokio::spawn(async move {
         let mut cb_tx = Some(cb_tx);
         loop {
-            tokio::select! {
+            let accept_v6 = async {
+                match &listener_v6 {
+                    Some(l) => l.accept().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let stream = tokio::select! {
                 _ = &mut cancel_rx => {
                     if let Some(tx) = cb_tx.take() {
                         let _ = tx.send(Err("已取消 OAuth 授权".to_string()));
                     }
                     break;
                 }
-                accept_res = listener.accept() => {
-                    let Ok((mut stream, _)) = accept_res else { break };
-                    let mut buf = vec![0u8; 8192];
-                    let n = match stream.read(&mut buf).await {
-                        Ok(n) if n > 0 => n,
-                        _ => continue,
-                    };
-                    let req_str = String::from_utf8_lossy(&buf[..n]);
-                    let first_line = req_str.lines().next().unwrap_or("");
-                    let path_query = first_line.split_whitespace().nth(1).unwrap_or("");
-                    if !path_query.starts_with("/oauth-callback") {
-                        let _ = write_http(&mut stream, "404 Not Found", "<h3>Not Found</h3>").await;
-                        continue;
+                res = listener_v4.accept() => {
+                    match res {
+                        Ok((s, _)) => s,
+                        Err(_) => break,
                     }
-                    let full = format!("http://localhost{path_query}");
-                    let parsed = match Url::parse(&full) {
-                        Ok(u) => u,
-                        Err(_) => {
-                            let _ = write_http(&mut stream, "400 Bad Request", "<h3>无效请求</h3>").await;
-                            continue;
-                        }
-                    };
-                    let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
-                    if let Some(err) = params.get("error") {
-                        let body = html_page("授权失败", &format!("Google 返回错误：{err}，请关闭此页并返回哈基米账号管理助手。"));
-                        let _ = write_http(&mut stream, "400 Bad Request", &body).await;
-                        if let Some(tx) = cb_tx.take() {
-                            let _ = tx.send(Err(format!("Google 返回授权错误: {err}")));
-                        }
-                        break;
-                    }
-                    if let Some(code) = params.get("code").filter(|c| !c.is_empty()) {
-                        let body = html_page("授权成功", "已完成 Google OAuth 授权，你可以关闭此标签页并返回哈基米账号管理助手。");
-                        let _ = write_http(&mut stream, "200 OK", &body).await;
-                        let st = params.get("state").cloned();
-                        if let Some(tx) = cb_tx.take() {
-                            let _ = tx.send(Ok((code.clone(), st)));
-                        }
-                        break;
-                    }
-                    let _ = write_http(&mut stream, "400 Bad Request", &html_page("缺少授权码", "回调链接中未包含 code 参数。")).await;
                 }
+                res = accept_v6 => {
+                    match res {
+                        Ok((s, _)) => s,
+                        Err(_) => continue,
+                    }
+                }
+            };
+            let mut stream = stream;
+            let mut buf = vec![0u8; 8192];
+            let n = match stream.read(&mut buf).await {
+                Ok(n) if n > 0 => n,
+                _ => continue,
+            };
+            let req_str = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req_str.lines().next().unwrap_or("");
+            let path_query = first_line.split_whitespace().nth(1).unwrap_or("");
+            if !path_query.starts_with("/oauth-callback") {
+                let _ = write_http(&mut stream, "404 Not Found", "<h3>Not Found</h3>").await;
+                continue;
             }
+            let full = format!("http://localhost{path_query}");
+            let parsed = match Url::parse(&full) {
+                Ok(u) => u,
+                Err(_) => {
+                    let _ = write_http(&mut stream, "400 Bad Request", "<h3>无效请求</h3>").await;
+                    continue;
+                }
+            };
+            let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+            if let Some(err) = params.get("error") {
+                let body = html_page("授权失败", &format!("Google 返回错误：{err}，请关闭此页并返回哈基米账号管理助手。"));
+                let _ = write_http(&mut stream, "400 Bad Request", &body).await;
+                if let Some(tx) = cb_tx.take() {
+                    let _ = tx.send(Err(format!("Google 返回授权错误: {err}")));
+                }
+                break;
+            }
+            if let Some(code) = params.get("code").filter(|c| !c.is_empty()) {
+                let body = html_page("授权成功", "已完成 Google OAuth 授权，你可以关闭此标签页并返回哈基米账号管理助手。");
+                let _ = write_http(&mut stream, "200 OK", &body).await;
+                let st = params.get("state").cloned();
+                if let Some(tx) = cb_tx.take() {
+                    let _ = tx.send(Ok((code.clone(), st)));
+                }
+                break;
+            }
+            let _ = write_http(&mut stream, "400 Bad Request", &html_page("缺少授权码", "回调链接中未包含 code 参数。")).await;
         }
     });
 

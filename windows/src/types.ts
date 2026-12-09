@@ -58,8 +58,18 @@ export interface MihomoProxySource {
   configIsJson: boolean;
   nodes: MihomoNode[];
   usage?: SubscriptionTrafficUsage | null;
+  appTrackedBytes: number;
   updatedAt: number;
   lastError?: string | null;
+}
+
+export interface LocalProxyPortMapping {
+  id: string;
+  sourceId: string;
+  nodeName: string;
+  port: number;
+  enabled: boolean;
+  label: string;
 }
 
 export interface AccountProxyConfig {
@@ -131,6 +141,7 @@ export interface AppSettings {
   confirmQuitWhenProxyActive: boolean;
   lowQuotaNotificationEnabled: boolean;
   lowQuotaThresholdPercent: number;
+  localPortMappings: LocalProxyPortMapping[];
 }
 
 export interface PersistedState {
@@ -155,6 +166,28 @@ export interface ProxyRouteStats {
   upstreamLabel: string;
   totalConnections: number;
   activeConnections: number;
+  bytesTransferred: number;
+}
+
+export interface TelemetrySnapshot {
+  routes: ProxyRouteStats[];
+  appTrackedBytesBySource: Record<string, number>;
+  antigravityRunning: boolean;
+}
+
+export interface ExportAccountsResult {
+  count: number;
+  fileName: string;
+  cancelled: boolean;
+}
+
+export interface ImportAccountsResult {
+  bootstrap: BootstrapPayload;
+  added: number;
+  updated: number;
+  twoFactorAdded: number;
+  errors: string[];
+  cancelled: boolean;
 }
 
 export interface ProxyExitInfo {
@@ -198,7 +231,9 @@ export interface InstalledPlugin {
   description?: string | null;
   directoryPath: string;
   enabled: boolean;
+  repositoryUrl?: string | null;
   sidecarCount: number;
+  sidecarKeys: string[];
   hasUninstaller: boolean;
 }
 
