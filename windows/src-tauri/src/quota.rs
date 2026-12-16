@@ -40,6 +40,7 @@ fn run_isolated_agy(
     let mut cmd = Command::new(effective_cli);
     cmd.args(args)
         .current_dir(temp_root)
+        .stdin(std::process::Stdio::null())
         .env("HOME", temp_root)
         .env("USERPROFILE", temp_root);
 

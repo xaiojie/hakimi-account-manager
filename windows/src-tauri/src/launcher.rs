@@ -166,7 +166,8 @@ pub fn close_running_antigravity_desktop() {
             }
         "#;
         let _ = Command::new("powershell")
-            .args(["-NoProfile", "-Command", cleanup_ps])
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", cleanup_ps])
+            .stdin(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .output();
 

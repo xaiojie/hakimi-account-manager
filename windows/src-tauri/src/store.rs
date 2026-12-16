@@ -323,7 +323,7 @@ pub fn pick_folder_dialog(title: &str) -> Result<Option<String>, String> {
          }}"
     );
     let out = Command::new("powershell")
-        .args(["-NoProfile", "-STA", "-Command", &script])
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-STA", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("打开文件夹选择器失败: {e}"))?;

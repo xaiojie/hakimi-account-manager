@@ -238,6 +238,9 @@ pub fn run() {
 
             spawn_show_event_listener(app.handle().clone());
 
+            // Sweep orphaned %TEMP%/hakimi-mihomo-* directories left by previous abnormal exits
+            mihomo::cleanup_stale_temp_dirs();
+
             // Auto-start enabled fixed-port local proxy mappings & periodic app-traffic flush
             let boot_settings = app
                 .state::<AppState>()
@@ -646,6 +649,13 @@ proxy-groups:
         assert!(cfg.contains("MATCH,AGY_EXIT"));
         // Leaf node routing strips noisy background url-test group
         assert!(!cfg.contains("自动选择"));
+
+        // Shared probe config retains all groups so every node can be delay-tested via ONE mihomo process
+        let probe_cfg = mihomo::build_probe_mihomo_config(&src, 12347, 12348, "sec")
+            .expect("probe config");
+        assert!(probe_cfg.contains("自动选择"));
+        assert!(probe_cfg.contains("JP-HY2"));
+        assert!(probe_cfg.contains("MATCH,AGY_EXIT"));
 
         let acc = AntigravityAccount {
             id: "acc-1".into(),

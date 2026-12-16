@@ -95,8 +95,57 @@ pub fn flush_app_traffic_deltas_into_state(state: &mut PersistedState) -> bool {
     changed
 }
 
+fn collect_active_mihomo_tunnel_keys(
+    accounts: &[AntigravityAccount],
+    settings: &AppSettings,
+    listening_keys: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
+    let mut keep = std::collections::HashSet::new();
+    let add_global = |keep: &mut std::collections::HashSet<String>| {
+        if let (Some(sid), Some(node)) = (
+            settings.global_mihomo_source_id.as_deref(),
+            settings.global_mihomo_node_name.as_deref(),
+        ) {
+            if !sid.is_empty() && !node.is_empty() {
+                keep.insert(format!("{sid}::{node}"));
+            }
+        }
+    };
+
+    for acc in accounts {
+        let key = format!("account:{}", acc.id);
+        if !listening_keys.contains(&key) {
+            continue;
+        }
+        match acc.proxy_config.mode.as_str() {
+            "mihomoNode" => {
+                if let (Some(sid), Some(node)) = (
+                    acc.proxy_config.mihomo_source_id.as_deref(),
+                    acc.proxy_config.mihomo_node_name.as_deref(),
+                ) {
+                    if !sid.is_empty() && !node.is_empty() {
+                        keep.insert(format!("{sid}::{node}"));
+                    }
+                }
+            }
+            "direct" | "custom" => {}
+            _ => add_global(&mut keep),
+        }
+    }
+    if listening_keys.contains("global") {
+        add_global(&mut keep);
+    }
+    for mapping in settings.local_port_mappings.iter().filter(|m| m.enabled) {
+        if !mapping.source_id.is_empty() && !mapping.node_name.is_empty() {
+            keep.insert(format!("{}::{}", mapping.source_id, mapping.node_name));
+        }
+    }
+    keep
+}
+
 /// Hot-rebinds any already-listening account/global/portmap routes so running Antigravity
-/// windows and BitBrowser sessions seamlessly switch to updated proxy nodes without restart.
+/// windows and BitBrowser sessions seamlessly switch to updated proxy nodes without restart,
+/// and prunes any previously spawned Mihomo tunnels that are no longer referenced.
 async fn hot_rebind_active_routes(
     accounts: Vec<AntigravityAccount>,
     settings: AppSettings,
@@ -135,6 +184,9 @@ async fn hot_rebind_active_routes(
             }
         }
     }
+
+    let keep_keys = collect_active_mihomo_tunnel_keys(&accounts, &settings, &listening_keys);
+    mihomo::prune_unused_tunnels(&keep_keys);
 }
 
 /// Starts all enabled fixed-port local proxy mappings on app startup.
@@ -1063,6 +1115,16 @@ pub async fn toggle_port_mapping(
     }
 
     let guard = app_state.0.lock().map_err(|_| "状态锁异常".to_string())?;
+    if !enabled {
+        let listening_keys: std::collections::HashSet<String> = proxy_router::list_all_stats()
+            .into_iter()
+            .filter(|r| r.is_listening)
+            .map(|r| r.route_key)
+            .collect();
+        let keep_keys =
+            collect_active_mihomo_tunnel_keys(&guard.accounts, &guard.settings, &listening_keys);
+        mihomo::prune_unused_tunnels(&keep_keys);
+    }
     Ok(build_bootstrap(&guard))
 }
 
@@ -1146,6 +1208,14 @@ pub async fn delete_port_mapping(
         .local_port_mappings
         .retain(|m| m.id != mapping_id);
     store::save_state(&guard)?;
+    let listening_keys: std::collections::HashSet<String> = proxy_router::list_all_stats()
+        .into_iter()
+        .filter(|r| r.is_listening)
+        .map(|r| r.route_key)
+        .collect();
+    let keep_keys =
+        collect_active_mihomo_tunnel_keys(&guard.accounts, &guard.settings, &listening_keys);
+    mihomo::prune_unused_tunnels(&keep_keys);
     Ok(build_bootstrap(&guard))
 }
 

@@ -18,6 +18,8 @@ pub const PINNED_MIHOMO_VERSION: &str = "1.19.33";
 
 struct RunningTunnel {
     config_hash: u64,
+    source_hash: u64,
+    includes_groups: bool,
     child: Child,
     mixed_port: u16,
     controller_port: u16,
@@ -25,8 +27,49 @@ struct RunningTunnel {
     runtime_dir: PathBuf,
 }
 
+impl Drop for RunningTunnel {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.runtime_dir);
+    }
+}
+
 static TUNNELS: Lazy<Mutex<HashMap<String, RunningTunnel>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+
+static TUNNEL_SPAWN_LOCKS: Lazy<Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn tunnel_spawn_lock(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut map = TUNNEL_SPAWN_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(key.to_string())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// Removes orphaned `%TEMP%/hakimi-mihomo-*` runtime directories left behind by previous crashes.
+pub fn cleanup_stale_temp_dirs() {
+    let active_dirs: HashSet<PathBuf> = TUNNELS
+        .lock()
+        .map(|m| m.values().map(|t| t.runtime_dir.clone()).collect())
+        .unwrap_or_default();
+    if let Ok(entries) = fs::read_dir(std::env::temp_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() || active_dirs.contains(&path) {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name.starts_with("hakimi-mihomo-") {
+                    let _ = fs::remove_dir_all(&path);
+                }
+            }
+        }
+    }
+}
 
 pub fn managed_mihomo_dir() -> PathBuf {
     store::storage_dir().join("mihomo")
@@ -466,6 +509,35 @@ pub fn build_normalized_mihomo_config(
     controller_port: u16,
     secret: &str,
 ) -> Result<String, String> {
+    build_mihomo_config_inner(source, target_node, mixed_port, controller_port, secret, false)
+}
+
+/// Builds a single shared probe configuration for a subscription source that keeps all
+/// `proxies` and `proxy-groups`, allowing delay testing of every node through ONE mihomo process.
+pub fn build_probe_mihomo_config(
+    source: &MihomoProxySource,
+    mixed_port: u16,
+    controller_port: u16,
+    secret: &str,
+) -> Result<String, String> {
+    let anchor = source
+        .leaf_nodes()
+        .into_iter()
+        .next()
+        .or_else(|| source.nodes.first())
+        .map(|n| n.name.as_str())
+        .ok_or_else(|| format!("订阅「{}」中没有可用节点", source.name))?;
+    build_mihomo_config_inner(source, anchor, mixed_port, controller_port, secret, true)
+}
+
+fn build_mihomo_config_inner(
+    source: &MihomoProxySource,
+    target_node: &str,
+    mixed_port: u16,
+    controller_port: u16,
+    secret: &str,
+    keep_all_groups: bool,
+) -> Result<String, String> {
     let mut root: serde_yaml::Mapping = if source.config_is_json
         || source.raw_config_text.trim_start().starts_with('{')
     {
@@ -588,8 +660,9 @@ proxy-server-nameserver:
         .map(|m| !m.is_empty())
         .unwrap_or(false);
 
-    // Strip noisy background url-test / fallback groups when routing directly to a leaf node
-    let mut groups_seq = if target_is_group || has_providers {
+    // Strip noisy background url-test / fallback groups when routing directly to a leaf node,
+    // unless building a shared probe config that needs all groups queryable via controller API.
+    let mut groups_seq = if keep_all_groups || target_is_group || has_providers {
         root.get(&serde_yaml::Value::String("proxy-groups".to_string()))
             .and_then(|v| v.as_sequence())
             .cloned()
@@ -660,15 +733,24 @@ pub async fn ensure_tunnel_for_node(
     }
 
     let key = format!("{}::{}", source.id, node_name);
+    let source_hash = fnv1a_hash(&source.raw_config_text);
     let desired_hash = fnv1a_hash(&format!("{}\n{}", source.raw_config_text, node_name));
+    let target_is_group = source
+        .nodes
+        .iter()
+        .find(|n| n.name == node_name)
+        .map(|n| n.is_group)
+        .unwrap_or(false);
+
+    let spawn_lock = tunnel_spawn_lock(&key);
+    let _guard = spawn_lock.lock().await;
+
     if let Ok(mut map) = TUNNELS.lock() {
         if let Some(existing) = map.get_mut(&key) {
             if existing.config_hash == desired_hash && matches!(existing.child.try_wait(), Ok(None)) {
                 return Ok(existing.mixed_port);
             }
-            let _ = existing.child.kill();
-            let _ = existing.child.wait();
-            let _ = fs::remove_dir_all(&existing.runtime_dir);
+            // Drop impl kills child, waits, and cleans runtime_dir automatically
             map.remove(&key);
         }
     }
@@ -678,6 +760,81 @@ pub async fn ensure_tunnel_for_node(
     let secret = uuid::Uuid::new_v4().simple().to_string();
     let cfg = build_normalized_mihomo_config(source, node_name, mixed_port, controller_port, &secret)?;
 
+    let tunnel = spawn_mihomo_tunnel(
+        binary_path,
+        &cfg,
+        desired_hash,
+        source_hash,
+        target_is_group,
+        mixed_port,
+        controller_port,
+        secret,
+    )
+    .await?;
+
+    if let Ok(mut map) = TUNNELS.lock() {
+        // Any displaced tunnel is automatically killed & cleaned by Drop
+        map.insert(key, tunnel);
+    }
+
+    Ok(mixed_port)
+}
+
+async fn ensure_probe_tunnel_for_source(
+    source: &MihomoProxySource,
+    binary_path: &str,
+) -> Result<(u16, String), String> {
+    let key = format!("probe::{}", source.id);
+    let source_hash = fnv1a_hash(&source.raw_config_text);
+    let desired_hash = fnv1a_hash(&format!("probe\n{}", source.raw_config_text));
+
+    let spawn_lock = tunnel_spawn_lock(&key);
+    let _guard = spawn_lock.lock().await;
+
+    if let Ok(mut map) = TUNNELS.lock() {
+        if let Some(existing) = map.get_mut(&key) {
+            if existing.config_hash == desired_hash && matches!(existing.child.try_wait(), Ok(None)) {
+                return Ok((existing.controller_port, existing.secret.clone()));
+            }
+            map.remove(&key);
+        }
+    }
+
+    let mixed_port = allocate_free_port()?;
+    let controller_port = allocate_free_port()?;
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    let cfg = build_probe_mihomo_config(source, mixed_port, controller_port, &secret)?;
+
+    let tunnel = spawn_mihomo_tunnel(
+        binary_path,
+        &cfg,
+        desired_hash,
+        source_hash,
+        true,
+        mixed_port,
+        controller_port,
+        secret.clone(),
+    )
+    .await?;
+
+    if let Ok(mut map) = TUNNELS.lock() {
+        map.insert(key, tunnel);
+    }
+
+    Ok((controller_port, secret))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spawn_mihomo_tunnel(
+    binary_path: &str,
+    cfg: &str,
+    config_hash: u64,
+    source_hash: u64,
+    includes_groups: bool,
+    mixed_port: u16,
+    controller_port: u16,
+    secret: String,
+) -> Result<RunningTunnel, String> {
     let runtime_dir = std::env::temp_dir().join(format!("hakimi-mihomo-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&runtime_dir).map_err(|e| format!("创建 Mihomo 运行目录失败: {e}"))?;
     let cfg_path = runtime_dir.join("config.yaml");
@@ -725,21 +882,16 @@ pub async fn ensure_tunnel_for_node(
         return Err("等待 Mihomo 本地代理端口就绪超时".to_string());
     }
 
-    if let Ok(mut map) = TUNNELS.lock() {
-        map.insert(
-            key,
-            RunningTunnel {
-                config_hash: desired_hash,
-                child,
-                mixed_port,
-                controller_port,
-                secret,
-                runtime_dir,
-            },
-        );
-    }
-
-    Ok(mixed_port)
+    Ok(RunningTunnel {
+        config_hash,
+        source_hash,
+        includes_groups,
+        child,
+        mixed_port,
+        controller_port,
+        secret,
+        runtime_dir,
+    })
 }
 
 pub async fn test_node_delay(
@@ -747,14 +899,38 @@ pub async fn test_node_delay(
     node_name: &str,
     binary_path: &str,
 ) -> Result<i32, String> {
-    let _mixed = ensure_tunnel_for_node(source, node_name, binary_path).await?;
-    let key = format!("{}::{}", source.id, node_name);
-    let (ctrl_port, secret) = {
-        let map = TUNNELS.lock().map_err(|_| "隧道锁异常".to_string())?;
-        let t = map
-            .get(&key)
-            .ok_or_else(|| "Mihomo 隧道未运行".to_string())?;
-        (t.controller_port, t.secret.clone())
+    if !source.nodes.iter().any(|n| n.name == node_name) {
+        return Err(format!("订阅「{}」中未找到节点「{}」", source.name, node_name));
+    }
+
+    let source_hash = fnv1a_hash(&source.raw_config_text);
+    let need_group = source
+        .nodes
+        .iter()
+        .find(|n| n.name == node_name)
+        .map(|n| n.is_group)
+        .unwrap_or(false);
+    let source_prefix = format!("{}::", source.id);
+    let probe_key = format!("probe::{}", source.id);
+
+    // Reuse an already-running tunnel for this subscription (either shared probe or active node tunnel)
+    // instead of spawning a dedicated mihomo.exe for every single tested node.
+    let existing_ctrl = TUNNELS.lock().ok().and_then(|mut map| {
+        for (k, t) in map.iter_mut() {
+            if (k.as_str() == probe_key || k.starts_with(&source_prefix))
+                && t.source_hash == source_hash
+                && (!need_group || t.includes_groups)
+                && matches!(t.child.try_wait(), Ok(None))
+            {
+                return Some((t.controller_port, t.secret.clone()));
+            }
+        }
+        None
+    });
+
+    let (ctrl_port, secret) = match existing_ctrl {
+        Some(pair) => pair,
+        None => ensure_probe_tunnel_for_source(source, binary_path).await?,
     };
 
     let encoded_name = url::form_urlencoded::byte_serialize(node_name.as_bytes()).collect::<String>();
@@ -784,29 +960,23 @@ pub async fn test_node_delay(
 
 pub fn stop_source(source_id: &str) {
     let prefix = format!("{source_id}::");
+    let probe_key = format!("probe::{source_id}");
     if let Ok(mut map) = TUNNELS.lock() {
-        let keys: Vec<String> = map
-            .keys()
-            .filter(|k| k.starts_with(&prefix))
-            .cloned()
-            .collect();
-        for k in keys {
-            if let Some(mut t) = map.remove(&k) {
-                let _ = t.child.kill();
-                let _ = t.child.wait();
-                let _ = fs::remove_dir_all(&t.runtime_dir);
-            }
-        }
+        map.retain(|k, _| !k.starts_with(&prefix) && k != &probe_key);
+    }
+}
+
+/// Stops any running Mihomo tunnel whose `{source_id}::{node_name}` key is no longer referenced
+/// by active proxy routes or fixed-port mappings (also reaps idle shared probe tunnels).
+pub fn prune_unused_tunnels(active_node_keys: &HashSet<String>) {
+    if let Ok(mut map) = TUNNELS.lock() {
+        map.retain(|k, _| active_node_keys.contains(k));
     }
 }
 
 pub fn shutdown_all_tunnels() {
     if let Ok(mut map) = TUNNELS.lock() {
-        for (_, mut t) in map.drain() {
-            let _ = t.child.kill();
-            let _ = t.child.wait();
-            let _ = fs::remove_dir_all(&t.runtime_dir);
-        }
+        map.clear();
     }
 }
 

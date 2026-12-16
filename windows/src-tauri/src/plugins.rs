@@ -360,6 +360,8 @@ where
         let mut ps = Command::new("powershell");
         ps.args([
             "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
             "-ExecutionPolicy",
             "Bypass",
             "-File",
