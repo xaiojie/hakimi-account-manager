@@ -14,6 +14,7 @@ struct SwitchLaunchSheet: View {
     @State private var cliPath: String
     @State private var cliWorkingDir: String
     @State private var selectedTerminal: TerminalApp
+    @State private var isolatedCLI: Bool = false
     @State private var pathStatusNote: String?
 
     init(viewModel: AppViewModel, account: AntigravityAccount) {
@@ -173,7 +174,46 @@ struct SwitchLaunchSheet: View {
                         }
                     }
 
-                    StudioSecondaryButton(title: "复制带代理的 CLI 启动命令", systemImage: "doc.on.doc", compact: true) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("独立账号多开模式")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(isolatedCLI ? StudioTheme.sky : StudioTheme.inkPrimary)
+                                if isolatedCLI {
+                                    Text("并行隔离")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(StudioTheme.sky.opacity(0.20), in: Capsule())
+                                        .foregroundStyle(StudioTheme.sky)
+                                }
+                            }
+                            Text("为当前账号创建独立 HOME / GEMINI_HOME 凭证目录，不覆盖桌面端和默认 agy 登录，可同时多开多个账号")
+                                .font(.caption2)
+                                .foregroundStyle(StudioTheme.inkMuted)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $isolatedCLI)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    .padding(9)
+                    .background(
+                        (isolatedCLI ? StudioTheme.sky.opacity(0.10) : Color.white.opacity(0.03)),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(isolatedCLI ? StudioTheme.sky.opacity(0.38) : StudioTheme.hairline)
+                    )
+
+                    StudioSecondaryButton(
+                        title: isolatedCLI ? "复制独立多开 CLI 启动命令" : "复制带代理的 CLI 启动命令",
+                        systemImage: "doc.on.doc",
+                        compact: true
+                    ) {
                         copyCLICommand()
                     }
                 }
@@ -204,30 +244,44 @@ struct SwitchLaunchSheet: View {
                 StudioSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
 
-                StudioSecondaryButton(title: "仅切号", isDisabled: viewModel.isSwitching) {
-                    savePathsToSettings(silent: true)
-                    Task {
-                        await viewModel.performSwitch(
-                            account: account,
-                            client: selectedClient,
-                            launchAfterSwitch: false
-                        )
+                if !(selectedClient == .cli && isolatedCLI) {
+                    StudioSecondaryButton(title: "仅切号", isDisabled: viewModel.isSwitching) {
+                        savePathsToSettings(silent: true)
+                        Task {
+                            await viewModel.performSwitch(
+                                account: account,
+                                client: selectedClient,
+                                launchAfterSwitch: false
+                            )
+                        }
                     }
                 }
 
                 StudioPrimaryButton(
-                    title: viewModel.isSwitching ? "正在切号并启动..." : "切换并启动",
-                    systemImage: "play.fill",
+                    title: {
+                        if viewModel.isSwitching {
+                            return selectedClient == .cli && isolatedCLI ? "正在启动独立 CLI..." : "正在切号并启动..."
+                        }
+                        return selectedClient == .cli && isolatedCLI ? "独立多开 agy CLI" : "切换并启动"
+                    }(),
+                    systemImage: selectedClient == .cli && isolatedCLI ? "terminal.fill" : "play.fill",
                     isLoading: viewModel.isSwitching,
                     isDisabled: !isPathConfigured
                 ) {
                     savePathsToSettings(silent: true)
                     Task {
-                        await viewModel.performSwitch(
-                            account: account,
-                            client: selectedClient,
-                            launchAfterSwitch: true
-                        )
+                        if selectedClient == .cli && isolatedCLI {
+                            await viewModel.launchIsolatedCLI(for: account)
+                            if viewModel.switchError == nil {
+                                dismiss()
+                            }
+                        } else {
+                            await viewModel.performSwitch(
+                                account: account,
+                                client: selectedClient,
+                                launchAfterSwitch: true
+                            )
+                        }
                     }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -309,14 +363,24 @@ struct SwitchLaunchSheet: View {
         Task {
             do {
                 let liveProxy = try await viewModel.resolveLiveProxy(for: account)
-                let cmd = try AntigravityLauncherService.buildCLILaunchCommand(
-                    cliPath: cliPath,
-                    workingDirectory: cliWorkingDir,
-                    proxy: liveProxy
-                )
+                let cmd: String
+                if isolatedCLI {
+                    cmd = try AntigravityLauncherService.buildIsolatedCLILaunchCommand(
+                        account: account,
+                        cliPath: cliPath,
+                        workingDirectory: cliWorkingDir,
+                        proxy: liveProxy
+                    )
+                } else {
+                    cmd = try AntigravityLauncherService.buildCLILaunchCommand(
+                        cliPath: cliPath,
+                        workingDirectory: cliWorkingDir,
+                        proxy: liveProxy
+                    )
+                }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(cmd, forType: .string)
-                pathStatusNote = "已复制带代理的 CLI 启动命令"
+                pathStatusNote = isolatedCLI ? "已复制独立多开 CLI 启动命令" : "已复制带代理的 CLI 启动命令"
             } catch {
                 pathStatusNote = error.localizedDescription
             }

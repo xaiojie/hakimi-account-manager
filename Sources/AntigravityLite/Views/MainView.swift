@@ -42,6 +42,8 @@ struct MainView: View {
                 switch viewModel.activeSection {
                 case .accounts:
                     accountsCanvas
+                case .usage:
+                    TokenUsageView(viewModel: viewModel)
                 case .proxy:
                     MihomoProxyManagerView(viewModel: viewModel)
                 case .twoFactor:
@@ -222,6 +224,14 @@ struct MainView: View {
                     badge: "\(viewModel.accounts.count)"
                 )
                 capsuleTab(
+                    section: .usage,
+                    title: "用量",
+                    icon: "chart.bar.xaxis",
+                    badge: viewModel.tokenUsage.totals.totalTokens > 0
+                        ? TokenUsageFormatter.formatCompactChinese(viewModel.tokenUsage.totals.totalTokens)
+                        : "本地"
+                )
+                capsuleTab(
                     section: .proxy,
                     title: "代理",
                     icon: "dot.radiowaves.left.and.right",
@@ -280,6 +290,15 @@ struct MainView: View {
                         .foregroundStyle(.black.opacity(0.9))
                     }
                     .buttonStyle(.plain)
+
+                case .usage:
+                    StudioIconButton(
+                        systemName: "arrow.clockwise",
+                        tooltip: "重新扫描本地 Antigravity 与 agy CLI 用量日志",
+                        isLoading: viewModel.isLoadingTokenUsage
+                    ) {
+                        Task { await viewModel.refreshTokenUsage(forceRescan: true) }
+                    }
 
                 case .proxy:
                     if viewModel.hasCockpitProxyImportAvailable {
@@ -381,6 +400,47 @@ struct MainView: View {
                     .buttonStyle(.plain)
                     .help("发现新版本 \(update.tagName)，点击查看并一键更新")
                 }
+
+                // Desktop & agy CLI Version Status Pill
+                let versions = viewModel.clientVersions
+                let desktopBadgeText: String = {
+                    if let v = versions.desktopVersion, !v.isEmpty {
+                        return "桌面版 v\(v)"
+                    }
+                    return versions.desktopInstalled ? "桌面版已装" : "桌面版未装"
+                }()
+                let versionWarn = !versions.desktopInstalled || versions.cliNeedsUpgrade
+                Button {
+                    viewModel.showSettingsSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(versionWarn ? StudioTheme.amber : StudioTheme.mint)
+                            .frame(width: 6, height: 6)
+                        Text(desktopBadgeText)
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        (versionWarn ? StudioTheme.amber : StudioTheme.sky).opacity(0.14),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(
+                            (versionWarn ? StudioTheme.amber : StudioTheme.sky).opacity(0.42),
+                            lineWidth: 1
+                        )
+                    )
+                    .foregroundStyle(versionWarn ? StudioTheme.amber : StudioTheme.sky)
+                }
+                .buttonStyle(.plain)
+                .help(
+                    "Antigravity 桌面版：\(versions.desktopVersion.map { "v\($0)" } ?? (versions.desktopInstalled ? "已安装" : "未检测到"))\n"
+                    + "agy CLI：\(versions.cliVersion.map { "v\($0)" } ?? (versions.cliInstalled ? "已安装" : "未检测到"))"
+                    + (versions.cliNeedsUpgrade ? "\n⚠️ 统一授权要求 agy ≥ v\(ClientVersionStatus.minimumUnifiedCLIVersion)，点击打开设置一键升级" : "\n点击打开设置管理客户端路径与版本")
+                )
 
                 // Global Proxy Master Switch Pill
                 Button {
@@ -590,6 +650,8 @@ struct MainView: View {
                         if let suggestion = viewModel.failoverSuggestion {
                             proxyFailoverBanner(suggestion)
                         }
+
+                        LocalTokenSummaryBar(viewModel: viewModel, cardOpacity: cardAlpha)
 
                         if let active = viewModel.currentAccount {
                             activeSpotlightCard(active)
@@ -1183,6 +1245,9 @@ struct MainView: View {
             onSwitch: {
                 viewModel.switchError = nil
                 viewModel.switchSheetAccount = account
+            },
+            onIsolatedCLI: {
+                Task { await viewModel.launchIsolatedCLI(for: account) }
             },
             onCopyTwoFactor: linked2FA.map { entry in { viewModel.copyTwoFactorCode(for: entry) } },
             onRefresh: { Task { await viewModel.refreshQuota(for: account) } },

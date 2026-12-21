@@ -23,6 +23,7 @@ import type {
   AntigravityAccount,
   AppReleaseInfo,
   AppSettings,
+  ClientVersionStatus,
   OAuthSessionInfo,
 } from "../types";
 import {
@@ -142,8 +143,19 @@ export const SwitchLaunchModal: React.FC<{
   onSavePaths: (patch: Partial<AppSettings>) => Promise<void>;
   onDetectPaths: () => Promise<[string | null, string | null]>;
   onConfirm: (client: "desktop" | "cli", launch: boolean) => void;
+  onConfirmIsolatedCli: (cliPath: string | null, workDir: string | null, terminal: string) => void;
   onClose: () => void;
-}> = ({ account, settings, busy, error, onSavePaths, onDetectPaths, onConfirm, onClose }) => {
+}> = ({
+  account,
+  settings,
+  busy,
+  error,
+  onSavePaths,
+  onDetectPaths,
+  onConfirm,
+  onConfirmIsolatedCli,
+  onClose,
+}) => {
   const [client, setClient] = useState<"desktop" | "cli">(
     settings.defaultClient === "cli" ? "cli" : "desktop"
   );
@@ -151,6 +163,7 @@ export const SwitchLaunchModal: React.FC<{
   const [cliPath, setCliPath] = useState(settings.cliLaunchPath);
   const [cliWorkDir, setCliWorkDir] = useState(settings.cliWorkingDirectory);
   const [terminal, setTerminal] = useState(settings.defaultTerminal || "wt");
+  const [isolatedCli, setIsolatedCli] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
   const currentPath = client === "desktop" ? desktopPath : cliPath;
@@ -209,9 +222,23 @@ export const SwitchLaunchModal: React.FC<{
 
   const copyCliCommand = async () => {
     try {
-      const cmd = await api.buildCliCommand(account.id, cliPath.trim() || null, cliWorkDir.trim() || null);
+      const cmd = isolatedCli
+        ? await api.buildIsolatedCliCommand(
+            account.id,
+            cliPath.trim() || null,
+            cliWorkDir.trim() || null
+          )
+        : await api.buildCliCommand(
+            account.id,
+            cliPath.trim() || null,
+            cliWorkDir.trim() || null
+          );
       await navigator.clipboard.writeText(cmd);
-      setStatusNote("已复制带代理的 PowerShell CLI 启动命令");
+      setStatusNote(
+        isolatedCli
+          ? "已复制独立多开 PowerShell CLI 启动命令"
+          : "已复制带代理的 PowerShell CLI 启动命令"
+      );
     } catch (e) {
       setStatusNote(String(e));
     }
@@ -381,9 +408,48 @@ export const SwitchLaunchModal: React.FC<{
               </div>
             </div>
 
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "9px 10px",
+                borderRadius: 8,
+                background: isolatedCli ? "rgba(56, 189, 248, 0.10)" : "rgba(255, 255, 255, 0.03)",
+                border: `1px solid ${
+                  isolatedCli ? "rgba(56, 189, 248, 0.38)" : "var(--hairline)"
+                }`,
+              }}
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: isolatedCli ? "var(--sky)" : "var(--ink-primary)",
+                    }}
+                  >
+                    独立账号多开模式
+                  </span>
+                  {isolatedCli && (
+                    <span className="badge badge-sky" style={{ fontSize: 9.5, padding: "1px 6px" }}>
+                      并行隔离
+                    </span>
+                  )}
+                </div>
+                <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                  为该账号生成独立 HOME / GEMINI_HOME 凭证目录，不覆盖桌面端和默认 agy 登录
+                </span>
+              </div>
+              <StudioSwitch checked={isolatedCli} onChange={setIsolatedCli} />
+            </div>
+
             <div>
               <button className="btn btn-secondary compact" onClick={copyCliCommand}>
-                <Copy size={11.5} /> 复制带代理的 CLI 启动命令
+                <Copy size={11.5} />{" "}
+                {isolatedCli ? "复制独立多开 CLI 启动命令" : "复制带代理的 CLI 启动命令"}
               </button>
             </div>
           </div>
@@ -414,26 +480,42 @@ export const SwitchLaunchModal: React.FC<{
           <button className="btn btn-secondary" onClick={onClose}>
             取消
           </button>
-          <button
-            className="btn btn-secondary"
-            disabled={busy}
-            onClick={async () => {
-              await persistPaths(true);
-              onConfirm(client, false);
-            }}
-          >
-            仅切号
-          </button>
+          {!(client === "cli" && isolatedCli) && (
+            <button
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={async () => {
+                await persistPaths(true);
+                onConfirm(client, false);
+              }}
+            >
+              仅切号
+            </button>
+          )}
           <button
             className="btn btn-primary"
             disabled={busy || (!isPathConfigured && client === "desktop")}
             onClick={async () => {
               await persistPaths(true);
-              onConfirm(client, true);
+              if (client === "cli" && isolatedCli) {
+                onConfirmIsolatedCli(cliPath.trim() || null, cliWorkDir.trim() || null, terminal);
+              } else {
+                onConfirm(client, true);
+              }
             }}
           >
-            <Play size={11} fill="currentColor" />
-            {busy ? "正在切号并启动..." : "切换并启动"}
+            {client === "cli" && isolatedCli ? (
+              <Terminal size={12} />
+            ) : (
+              <Play size={11} fill="currentColor" />
+            )}
+            {busy
+              ? client === "cli" && isolatedCli
+                ? "正在启动独立 CLI..."
+                : "正在切号并启动..."
+              : client === "cli" && isolatedCli
+              ? "独立多开 agy CLI"
+              : "切换并启动"}
           </button>
         </div>
       </div>
@@ -784,6 +866,10 @@ export const BatchProxyModal: React.FC<{
 export const SettingsModal: React.FC<{
   settings: AppSettings;
   appVersion: string;
+  clientVersions: ClientVersionStatus;
+  checkingClientVersions: boolean;
+  onRefreshClientVersions: () => void;
+  onLaunchCliUpdate: () => void;
   availableUpdate?: AppReleaseInfo | null;
   checkingUpdate: boolean;
   onLivePreviewAppearance: (patch: Partial<AppSettings>) => void;
@@ -796,6 +882,10 @@ export const SettingsModal: React.FC<{
 }> = ({
   settings,
   appVersion,
+  clientVersions,
+  checkingClientVersions,
+  onRefreshClientVersions,
+  onLaunchCliUpdate,
   availableUpdate,
   checkingUpdate,
   onLivePreviewAppearance,
@@ -855,11 +945,80 @@ export const SettingsModal: React.FC<{
         />
 
         <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
-          {/* Section 1: Launch Paths */}
+          {/* Section 1: Launch Paths & Client Versions */}
           <div className="settings-card">
             <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
-              客户端启动路径（仅 Antigravity 与 CLI，不含 IDE）
+              客户端启动路径与版本状态（仅 Antigravity 与 CLI，不含 IDE）
             </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span
+                className={`badge mono ${clientVersions.desktopInstalled ? "badge-mint" : "badge-coral"}`}
+                style={{ padding: "3px 9px", fontSize: 11 }}
+              >
+                桌面版{" "}
+                {clientVersions.desktopVersion
+                  ? `v${clientVersions.desktopVersion}`
+                  : clientVersions.desktopInstalled
+                  ? "已安装"
+                  : "未安装"}
+              </span>
+              <span
+                className={`badge mono ${
+                  !clientVersions.cliNeedsUpgrade
+                    ? "badge-mint"
+                    : clientVersions.cliInstalled
+                    ? "badge-amber"
+                    : "badge-coral"
+                }`}
+                style={{ padding: "3px 9px", fontSize: 11 }}
+              >
+                agy CLI{" "}
+                {clientVersions.cliVersion
+                  ? `v${clientVersions.cliVersion}`
+                  : clientVersions.cliInstalled
+                  ? "已安装"
+                  : "未安装"}
+              </span>
+              <div style={{ flex: 1 }} />
+              <button
+                className="btn btn-secondary compact"
+                disabled={checkingClientVersions}
+                onClick={onRefreshClientVersions}
+              >
+                <RefreshCw size={11.5} className={checkingClientVersions ? "spin" : ""} />
+                {checkingClientVersions ? "检测中..." : "检测版本"}
+              </button>
+            </div>
+
+            {clientVersions.cliNeedsUpgrade && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  padding: "9px 11px",
+                  borderRadius: 8,
+                  background: "rgba(250, 168, 37, 0.12)",
+                  border: "1px solid rgba(250, 168, 37, 0.38)",
+                }}
+              >
+                <AlertTriangle size={14} color="#faa825" style={{ flexShrink: 0 }} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "var(--amber)" }}>
+                    {clientVersions.cliInstalled
+                      ? "agy CLI 版本过低，可能无法使用最新统一授权"
+                      : "尚未检测到 agy CLI"}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--ink-secondary)", marginTop: 1 }}>
+                    推荐使用 agy ≥ v1.5.28 以支持官方统一 OAuth 与多账号独立多开。
+                  </div>
+                </div>
+                <button className="btn btn-primary compact" onClick={onLaunchCliUpdate}>
+                  {clientVersions.cliInstalled ? "一键升级 agy" : "一键安装 agy"}
+                </button>
+              </div>
+            )}
 
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>Antigravity 路径</span>

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 public enum MainSection: String, CaseIterable, Identifiable {
     case accounts = "账号管理"
+    case usage = "用量统计"
     case proxy = "代理"
     case twoFactor = "2FA 验证"
     case plugins = "插件管理"
@@ -58,6 +59,15 @@ public final class AppViewModel {
     public var updateProgress: Double = 0
     public var updateStatusText: String = ""
     public var updateError: String?
+
+    // Local Token Usage & Client Version State
+    public var tokenUsage: TokenUsageDashboardSnapshot = .empty
+    public var tokenUsageRange: TokenUsageRangePreset = .thirtyDays
+    public var tokenUsageSource: TokenUsageSourceFilter = .all
+    public var tokenUsageGranularity: TokenUsageGranularity = .day
+    public var isLoadingTokenUsage: Bool = false
+    public var clientVersions: ClientVersionStatus = ClientVersionStatus()
+    public var isCheckingClientVersions: Bool = false
 
     // Login Item, Exit IP, Failover & Local Port Mapping State
     public var loginItemState: LoginItemState = LoginItemService.currentState()
@@ -281,6 +291,144 @@ public final class AppViewModel {
         prewarmActiveTunnelIfNeeded()
         startEnabledPortMappingsIfNeeded()
         startTelemetryMonitor()
+        Task {
+            await self.refreshClientVersions()
+            await self.refreshTokenUsage(forceRescan: false)
+        }
+    }
+
+    // MARK: - Local Token Usage & Client Version Detection
+
+    public func refreshTokenUsage(forceRescan: Bool = false) async {
+        guard !isLoadingTokenUsage else { return }
+        isLoadingTokenUsage = true
+        let range = tokenUsageRange
+        let source = tokenUsageSource
+        let granularity = tokenUsageGranularity
+        let snapshot = await Task.detached(priority: .utility) {
+            LocalTokenUsageService.shared.buildDashboard(
+                range: range,
+                sourceFilter: source,
+                granularity: granularity,
+                forceRescan: forceRescan
+            )
+        }.value
+        self.tokenUsage = snapshot
+        self.isLoadingTokenUsage = false
+    }
+
+    public func setTokenUsageRange(_ range: TokenUsageRangePreset) {
+        tokenUsageRange = range
+        if range == .today && tokenUsageGranularity == .week {
+            tokenUsageGranularity = .hour
+        } else if range != .today && tokenUsageGranularity == .hour {
+            tokenUsageGranularity = .day
+        }
+        Task { await refreshTokenUsage(forceRescan: false) }
+    }
+
+    public func setTokenUsageSource(_ source: TokenUsageSourceFilter) {
+        tokenUsageSource = source
+        Task { await refreshTokenUsage(forceRescan: false) }
+    }
+
+    public func setTokenUsageGranularity(_ granularity: TokenUsageGranularity) {
+        tokenUsageGranularity = granularity
+        Task { await refreshTokenUsage(forceRescan: false) }
+    }
+
+    public func refreshClientVersions() async {
+        guard !isCheckingClientVersions else { return }
+        isCheckingClientVersions = true
+        let dPath = settings.desktopLaunchPath
+        let cPath = settings.cliLaunchPath
+        let status = await Task.detached(priority: .utility) {
+            AntigravityLauncherService.detectClientVersions(desktopPath: dPath, cliPath: cPath)
+        }.value
+        self.clientVersions = status
+        self.isCheckingClientVersions = false
+    }
+
+    public func launchCLIUpdate() async {
+        let cliPath = settings.cliLaunchPath
+        let terminal = settings.defaultTerminal
+        let proxy = (try? await resolveLiveProxy(for: currentAccount)) ?? .followSystem
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try AntigravityLauncherService.launchCLIUpdateInTerminal(
+                    cliPath: cliPath,
+                    terminal: terminal,
+                    proxy: proxy
+                )
+            }.value
+            showToast("已在终端启动 agy CLI 更新命令，完成后点击「检测」刷新版本")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    /// Launches an isolated multi-account `agy CLI` session in a new terminal without modifying
+    /// the global Antigravity Desktop or default CLI login credentials.
+    public func launchIsolatedCLI(for account: AntigravityAccount) async {
+        guard !isSwitching else { return }
+        isSwitching = true
+        defer { isSwitching = false }
+
+        let proxy: ResolvedProxy
+        do {
+            proxy = try await resolveLiveProxy(for: account)
+        } catch {
+            showToast("启动独立 CLI 代理失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+
+        var workingAccount = account
+        if workingAccount.token.isExpiredOrExpiringSoon {
+            do {
+                let renewed = try await oauthService.refreshAccessToken(
+                    for: workingAccount,
+                    cliPath: settings.cliLaunchPath,
+                    proxy: proxy
+                )
+                workingAccount.token = renewed
+                if let idx = accounts.firstIndex(where: { $0.id == workingAccount.id }) {
+                    accounts[idx].token = renewed
+                    accounts[idx].disabled = false
+                    accounts[idx].disabledReason = nil
+                }
+                persist()
+            } catch {
+                showToast("独立 CLI 刷新令牌失败（\(error.localizedDescription)），请先重新授权", isError: true)
+                return
+            }
+        }
+
+        let cliPath = settings.cliLaunchPath
+        let cliWorkDir = settings.cliWorkingDirectory
+        let terminal = settings.defaultTerminal
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try AntigravityLauncherService.launchIsolatedCLIInTerminal(
+                    account: workingAccount,
+                    cliPath: cliPath,
+                    workingDirectory: cliWorkDir,
+                    terminal: terminal,
+                    proxy: proxy
+                )
+            }.value
+
+            let proxyHint: String
+            if !settings.proxyEnabled {
+                proxyHint = " · 未启用代理"
+            } else if case .proxyURL(let u) = proxy, let p = URLComponents(string: u)?.port {
+                proxyHint = " · 代理 127.0.0.1:\(p)"
+            } else {
+                proxyHint = ""
+            }
+            showToast("已独立多开 agy CLI：\(workingAccount.email)\(proxyHint)（不影响桌面端登录）")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
     }
 
     private func loadCachedAvatars() {
@@ -1610,6 +1758,7 @@ public final class AppViewModel {
         persist()
         refreshMihomoStatus()
         scheduleAutoRefreshIfNeeded()
+        Task { await self.refreshClientVersions() }
         if wasProxyEnabled && !settings.proxyEnabled {
             for stats in LocalProxyRouter.shared.allStats() where !stats.routeKey.hasPrefix("portmap:") {
                 LocalProxyRouter.shared.stopRoute(routeKey: stats.routeKey)

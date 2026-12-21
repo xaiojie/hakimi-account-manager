@@ -1,6 +1,6 @@
 [package]
 name = "hakimi-account-manager"
-version = "1.3.5"
+version = "1.4.0"
 description = "哈基米账号管理助手 - Antigravity Desktop & CLI 原生多账号与代理管理工作台 (Windows)"
 authors = ["xaiojie"]
 edition = "2021"
@@ -33,3 +33,4 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 once_cell = "1"
 futures-util = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }

@@ -37,9 +37,61 @@ struct SettingsSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Section 1: Launch Paths
-                    settingsCard(title: "客户端启动路径（仅 Antigravity 与 CLI，不含 IDE）") {
+                    // Section 1: Launch Paths & Client Versions
+                    settingsCard(title: "客户端启动路径与版本状态（仅 Antigravity 与 CLI，不含 IDE）") {
                         VStack(alignment: .leading, spacing: 10) {
+                            let versions = viewModel.clientVersions
+                            HStack(spacing: 8) {
+                                versionChip(
+                                    label: "桌面版",
+                                    version: versions.desktopVersion,
+                                    installed: versions.desktopInstalled,
+                                    ok: versions.desktopInstalled
+                                )
+                                versionChip(
+                                    label: "agy CLI",
+                                    version: versions.cliVersion,
+                                    installed: versions.cliInstalled,
+                                    ok: !versions.cliNeedsUpgrade
+                                )
+                                Spacer()
+                                StudioSecondaryButton(
+                                    title: viewModel.isCheckingClientVersions ? "检测中..." : "检测版本",
+                                    systemImage: "arrow.clockwise",
+                                    isDisabled: viewModel.isCheckingClientVersions,
+                                    compact: true
+                                ) {
+                                    Task { await viewModel.refreshClientVersions() }
+                                }
+                            }
+
+                            if versions.cliNeedsUpgrade {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(StudioTheme.amber)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(versions.cliInstalled ? "agy CLI 版本过低，可能无法使用最新统一授权" : "尚未检测到 agy CLI")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(StudioTheme.amber)
+                                        Text("推荐使用 agy ≥ v\(ClientVersionStatus.minimumUnifiedCLIVersion) 以支持官方统一 OAuth 与独立多开。")
+                                            .font(.caption2)
+                                            .foregroundStyle(StudioTheme.inkSecondary)
+                                    }
+                                    Spacer()
+                                    StudioPrimaryButton(
+                                        title: versions.cliInstalled ? "一键升级 agy" : "一键安装 agy",
+                                        systemImage: "arrow.up.circle.fill",
+                                        compact: true
+                                    ) {
+                                        Task { await viewModel.launchCLIUpdate() }
+                                    }
+                                }
+                                .padding(9)
+                                .background(StudioTheme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(StudioTheme.amber.opacity(0.38)))
+                            }
+
                             labeledRow("Antigravity 路径") {
                                 HStack(spacing: 8) {
                                     StudioTextInput(placeholder: "/Applications/Antigravity.app/Contents/MacOS/Antigravity", text: $desktopPath, monospaced: true)
@@ -435,7 +487,25 @@ struct SettingsSheet: View {
             initialBgOpacity = viewModel.settings.backgroundOpacity
             initialCardOpacity = viewModel.settings.cardOpacity
             viewModel.refreshLoginItemState()
+            Task { await viewModel.refreshClientVersions() }
         }
+    }
+
+    private func versionChip(label: String, version: String?, installed: Bool, ok: Bool) -> some View {
+        let tint = ok ? StudioTheme.mint : (installed ? StudioTheme.amber : StudioTheme.coral)
+        let text = version.map { "\(label) v\($0)" } ?? (installed ? "\(label) 已安装" : "\(label) 未安装")
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(tint)
+                .frame(width: 6, height: 6)
+            Text(text)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(tint.opacity(0.14), in: Capsule())
+        .overlay(Capsule().stroke(tint.opacity(0.38), lineWidth: 1))
+        .foregroundStyle(tint)
     }
 
     private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {

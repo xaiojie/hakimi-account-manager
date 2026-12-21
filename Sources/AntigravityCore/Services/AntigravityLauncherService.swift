@@ -41,6 +41,43 @@ public struct RunningAntigravityProxyStatus: Sendable, Equatable {
     }
 }
 
+/// Read-only snapshot of installed Antigravity Desktop & `agy CLI` versions.
+public struct ClientVersionStatus: Sendable, Equatable {
+    public static let minimumUnifiedCLIVersion = "1.5.28"
+    public static let minimumQuotaCLIVersion = "1.5.22"
+
+    public let desktopInstalled: Bool
+    public let desktopVersion: String?
+    public let cliInstalled: Bool
+    public let cliVersion: String?
+
+    public init(
+        desktopInstalled: Bool = false,
+        desktopVersion: String? = nil,
+        cliInstalled: Bool = false,
+        cliVersion: String? = nil
+    ) {
+        self.desktopInstalled = desktopInstalled
+        self.desktopVersion = desktopVersion
+        self.cliInstalled = cliInstalled
+        self.cliVersion = cliVersion
+    }
+
+    public var cliSupportsUnifiedOAuth: Bool {
+        guard cliInstalled, let cliVersion else { return false }
+        return AntigravityLauncherService.compareVersion(cliVersion, Self.minimumUnifiedCLIVersion) != .orderedAscending
+    }
+
+    public var cliSupportsQuota: Bool {
+        guard cliInstalled, let cliVersion else { return false }
+        return AntigravityLauncherService.compareVersion(cliVersion, Self.minimumQuotaCLIVersion) != .orderedAscending
+    }
+
+    public var cliNeedsUpgrade: Bool {
+        !cliInstalled || !cliSupportsUnifiedOAuth
+    }
+}
+
 /// Handles detection, POSIX process closing, and Cockpit-Tools-aligned detached `open --env -n -a`
 /// launching of Antigravity Desktop & Antigravity CLI (`agy`) on macOS.
 /// Explicitly excludes Antigravity IDE.
@@ -107,6 +144,76 @@ public enum AntigravityLauncherService {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         return FileManager.default.isExecutableFile(atPath: trimmed)
+    }
+
+    // MARK: - Client & CLI Version Detection
+
+    public static func detectClientVersions(desktopPath: String, cliPath: String) -> ClientVersionStatus {
+        let effectiveDesktop = desktopPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (detectDesktopPath() ?? "")
+            : desktopPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let desktopInstalled = isValidDesktopPath(effectiveDesktop)
+        let desktopVersion = desktopInstalled ? readDesktopBundleVersion(from: effectiveDesktop) : nil
+
+        let effectiveCLI = cliPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (detectCLIPath() ?? "")
+            : cliPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cliInstalled = isValidCLIPath(effectiveCLI)
+        let cliVersion = cliInstalled ? readCLIVersion(binaryPath: effectiveCLI) : nil
+
+        return ClientVersionStatus(
+            desktopInstalled: desktopInstalled,
+            desktopVersion: desktopVersion,
+            cliInstalled: cliInstalled,
+            cliVersion: cliVersion
+        )
+    }
+
+    private static func readDesktopBundleVersion(from launchPath: String) -> String? {
+        guard let appRoot = resolveAppBundleRoot(from: launchPath) else { return nil }
+        let plistURL = URL(fileURLWithPath: appRoot).appendingPathComponent("Contents/Info.plist")
+        guard let dict = NSDictionary(contentsOf: plistURL) else { return nil }
+        if let short = dict["CFBundleShortVersionString"] as? String, !short.isEmpty {
+            return parseSemVer(from: short) ?? short
+        }
+        if let ver = dict["CFBundleVersion"] as? String, !ver.isEmpty {
+            return parseSemVer(from: ver) ?? ver
+        }
+        return nil
+    }
+
+    private static func readCLIVersion(binaryPath: String) -> String? {
+        guard let res = try? ProcessRunner.run(
+            executable: binaryPath,
+            arguments: ["--version"],
+            timeoutSeconds: 3.0
+        ), !res.timedOut, res.exitCode == 0 else {
+            return nil
+        }
+        return parseSemVer(from: res.stdoutString + " " + res.stderrString)
+    }
+
+    public static func parseSemVer(from text: String) -> String? {
+        let pattern = #"(?<![0-9.])v?(\d+\.\d+\.\d+)(?![0-9.])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[range])
+    }
+
+    public static func compareVersion(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let lp = lhs.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
+        let rp = rhs.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
+        let count = max(lp.count, rp.count)
+        for i in 0..<count {
+            let a = i < lp.count ? lp[i] : 0
+            let b = i < rp.count ? rp[i] : 0
+            if a < b { return .orderedAscending }
+            if a > b { return .orderedDescending }
+        }
+        return .orderedSame
     }
 
     // MARK: - Reliable POSIX Close for Antigravity Desktop & its Embedded Hub
@@ -468,6 +575,101 @@ public enum AntigravityLauncherService {
         return "cd -- \(shellQuote(dirPath)) && \(envPrefix)\(shellQuote(resolvedBinary))"
     }
 
+    // MARK: - Isolated Multi-Account CLI (`agy`) Parallel Launch
+
+    public static func isolatedCLIProfileDirectory(for accountId: String) -> URL {
+        let safeId = accountId
+            .replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".antigravity-lite", isDirectory: true)
+            .appendingPathComponent("cli-profiles", isDirectory: true)
+            .appendingPathComponent(safeId.isEmpty ? "default" : safeId, isDirectory: true)
+    }
+
+    /// Prepares a persistent isolated HOME profile for `account` so multiple `agy CLI` terminals can run
+    /// concurrently with independent credentials & history without modifying Desktop or default CLI login.
+    public static func buildIsolatedCLILaunchCommand(
+        account: AntigravityAccount,
+        cliPath: String,
+        workingDirectory: String?,
+        proxy: ResolvedProxy
+    ) throws -> String {
+        let resolvedBinary = cliPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (detectCLIPath() ?? "")
+            : cliPath.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard isValidCLIPath(resolvedBinary) else {
+            throw LauncherError.cliBinaryNotFound(resolvedBinary.isEmpty ? "~/.local/bin/agy" : resolvedBinary)
+        }
+
+        let profileHome = isolatedCLIProfileDirectory(for: account.id)
+        let profileCLIDir = profileHome
+            .appendingPathComponent(".gemini", isDirectory: true)
+            .appendingPathComponent("antigravity-cli", isDirectory: true)
+        try AntigravityCredentialService.writeIsolatedCLIProfile(for: account, into: profileCLIDir)
+
+        let dirPath: String
+        if let customDir = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines), !customDir.isEmpty {
+            let expanded = (customDir as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue else {
+                throw LauncherError.invalidWorkingDirectory(expanded)
+            }
+            dirPath = expanded
+        } else {
+            dirPath = FileManager.default.homeDirectoryForCurrentUser.path
+        }
+
+        var envPairs: [(String, String)] = [
+            ("HOME", profileHome.path),
+            ("GEMINI_HOME", profileHome.appendingPathComponent(".gemini").path),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+        ]
+        envPairs.append(contentsOf: ProxyResolver.environmentPairs(for: proxy))
+
+        let envPrefix = envPairs
+            .map { "\($0.0)=\(shellQuote($0.1))" }
+            .joined(separator: " ") + " "
+
+        return "cd -- \(shellQuote(dirPath)) && \(envPrefix)\(shellQuote(resolvedBinary))"
+    }
+
+    public static func launchIsolatedCLIInTerminal(
+        account: AntigravityAccount,
+        cliPath: String,
+        workingDirectory: String?,
+        terminal: TerminalApp,
+        proxy: ResolvedProxy
+    ) throws {
+        let command = try buildIsolatedCLILaunchCommand(
+            account: account,
+            cliPath: cliPath,
+            workingDirectory: workingDirectory,
+            proxy: proxy
+        )
+        try runCommandInTerminal(command: command, terminal: terminal)
+    }
+
+    public static func launchCLIUpdateInTerminal(
+        cliPath: String,
+        terminal: TerminalApp,
+        proxy: ResolvedProxy
+    ) throws {
+        let resolvedBinary = cliPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (detectCLIPath() ?? "")
+            : cliPath.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let envPairs = ProxyResolver.environmentPairs(for: proxy)
+        let envPrefix = envPairs.isEmpty ? "" : envPairs.map { "\($0.0)=\(shellQuote($0.1))" }.joined(separator: " ") + " "
+        let command: String
+        if isValidCLIPath(resolvedBinary) {
+            command = "\(envPrefix)\(shellQuote(resolvedBinary)) update || \(envPrefix)\(shellQuote(resolvedBinary)) --version"
+        } else {
+            command = "echo '正在检查并安装官方 Antigravity CLI (agy)...'; \(envPrefix)curl -fsSL https://antigravity.google/install.sh | bash"
+        }
+        try runCommandInTerminal(command: command, terminal: terminal)
+    }
+
     public static func launchCLIInTerminal(
         cliPath: String,
         workingDirectory: String?,
@@ -475,6 +677,10 @@ public enum AntigravityLauncherService {
         proxy: ResolvedProxy
     ) throws {
         let command = try buildCLILaunchCommand(cliPath: cliPath, workingDirectory: workingDirectory, proxy: proxy)
+        try runCommandInTerminal(command: command, terminal: terminal)
+    }
+
+    private static func runCommandInTerminal(command: String, terminal: TerminalApp) throws {
 
         switch terminal {
         case .terminal:

@@ -8,6 +8,7 @@ pub mod plugins;
 pub mod proxy_router;
 pub mod quota;
 pub mod store;
+pub mod token_usage;
 pub mod totp;
 pub mod updater;
 
@@ -353,6 +354,11 @@ pub fn run() {
             commands::pick_folder,
             commands::read_image_data_url,
             commands::build_cli_command,
+            commands::get_token_usage_dashboard,
+            commands::detect_client_versions_cmd,
+            commands::build_isolated_cli_command,
+            commands::launch_isolated_cli,
+            commands::launch_cli_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hakimi Account Manager");
@@ -709,5 +715,120 @@ proxy-groups:
         assert_eq!(parsed_generic.accounts.len(), 1);
         assert_eq!(parsed_generic.accounts[0].email, "bob@gmail.com");
         assert_eq!(parsed_generic.accounts[0].token.refresh_token, "r2");
+    }
+
+    #[test]
+    fn test_v140_token_usage_protobuf_semver_and_isolated_cli() {
+        fn enc_varint(mut n: u64) -> Vec<u8> {
+            let mut out = Vec::new();
+            loop {
+                let mut b = (n & 0x7f) as u8;
+                n >>= 7;
+                if n != 0 {
+                    b |= 0x80;
+                }
+                out.push(b);
+                if n == 0 {
+                    break;
+                }
+            }
+            out
+        }
+        fn f_varint(num: u64, val: u64) -> Vec<u8> {
+            let mut v = enc_varint((num << 3) | 0);
+            v.extend(enc_varint(val));
+            v
+        }
+        fn f_bytes(num: u64, data: &[u8]) -> Vec<u8> {
+            let mut v = enc_varint((num << 3) | 2);
+            v.extend(enc_varint(data.len() as u64));
+            v.extend(data);
+            v
+        }
+
+        // Case A: explicit f10 responseOutput + f9 thinking + f3 combined (no double counting)
+        let mut usage_a = Vec::new();
+        usage_a.extend(f_varint(1, 300));
+        usage_a.extend(f_varint(2, 1_000));
+        usage_a.extend(f_varint(3, 500));
+        usage_a.extend(f_varint(4, 120));
+        usage_a.extend(f_varint(5, 9_000));
+        usage_a.extend(f_varint(9, 200));
+        usage_a.extend(f_varint(10, 300));
+        let parsed_a = token_usage::parse_proto_usage(&usage_a).expect("parse usage A");
+        assert_eq!(parsed_a.input_tokens, 1_000);
+        assert_eq!(parsed_a.thinking_tokens, 200);
+        assert_eq!(parsed_a.output_tokens, 300);
+        assert_eq!(parsed_a.cache_read_tokens, 9_000);
+        assert_eq!(parsed_a.cache_write_tokens, 120);
+        assert_eq!(parsed_a.total_tokens(), 10_620);
+
+        // Case B: missing f10 -> fallback output = f3 - f9
+        let mut usage_b = Vec::new();
+        usage_b.extend(f_varint(2, 500));
+        usage_b.extend(f_varint(3, 450));
+        usage_b.extend(f_varint(9, 150));
+        let parsed_b = token_usage::parse_proto_usage(&usage_b).expect("parse usage B");
+        assert_eq!(parsed_b.thinking_tokens, 150);
+        assert_eq!(parsed_b.output_tokens, 300);
+
+        // Case C: gen_metadata wrapping inner + step index
+        let mut inner = Vec::new();
+        inner.extend(f_varint(3, 300));
+        inner.extend(f_bytes(4, &usage_a));
+        inner.extend(f_bytes(19, b"gemini-2.5-pro"));
+        let mut gen = Vec::new();
+        gen.extend(f_bytes(1, &inner));
+        gen.extend(f_varint(2, 7));
+        let parsed_gen = token_usage::parse_proto_gen_metadata(&gen);
+        assert_eq!(parsed_gen.response_model.as_deref(), Some("gemini-2.5-pro"));
+        assert_eq!(parsed_gen.step_indices, vec![7]);
+        assert_eq!(parsed_gen.usage.unwrap().total_tokens(), 10_620);
+
+        // SemVer parsing & comparison
+        assert_eq!(launcher::parse_semver("agy version v1.5.32 (build 1)"), Some("1.5.32".into()));
+        assert_eq!(launcher::compare_version("1.5.27", "1.5.28"), std::cmp::Ordering::Less);
+        assert_eq!(launcher::compare_version("1.5.32", "1.5.28"), std::cmp::Ordering::Greater);
+
+        // Isolated CLI launch command writes isolated profile & sets GEMINI_HOME + force file storage
+        let acc = AntigravityAccount {
+            id: "iso-win-test".into(),
+            email: "iso@gmail.com".into(),
+            name: None,
+            avatar_url: None,
+            notes: None,
+            tags: vec![],
+            token: TokenInfo {
+                access_token: "ya29.iso".into(),
+                refresh_token: "1//iso".into(),
+                expires_in: 3600,
+                expiry_timestamp: 2_000_000_000,
+                token_type: "Bearer".into(),
+                id_token: None,
+                granted_scopes: Some("https://www.googleapis.com/auth/flexible-api".into()),
+                project_id: None,
+                oauth_client_key: Some("agy-unified".into()),
+            },
+            quota: None,
+            quota_error: None,
+            subscription_tier: None,
+            disabled: false,
+            disabled_reason: None,
+            proxy_config: AccountProxyConfig::default(),
+            created_at: 1,
+            last_used_at: 1,
+            last_switched_at: None,
+        };
+        let cmd = launcher::build_isolated_cli_launch_command(
+            &acc,
+            "C:\\tools\\agy.exe",
+            "C:\\work",
+            &ResolvedProxy::ProxyUrl("http://127.0.0.1:48889".into()),
+        )
+        .expect("isolated cli cmd");
+        assert!(cmd.contains("GEMINI_HOME="));
+        assert!(cmd.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'"));
+        assert!(cmd.contains("https_proxy='http://127.0.0.1:48889'"));
+        let _ = std::fs::remove_dir_all(launcher::isolated_cli_profile_dir(&acc.id));
     }
 }

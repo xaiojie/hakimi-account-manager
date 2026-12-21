@@ -32,9 +32,12 @@ import type {
   ProxyFailoverSuggestion,
   ProxyRouteStats,
   RecommendedAccountCandidate,
+  TokenUsageDashboardSnapshot,
+  TokenUsageRangePreset,
   TwoFactorCode,
   TwoFactorEntry,
 } from "../types";
+import { LocalTokenSummaryBar } from "./TokenUsageTab";
 import {
   AccountAvatar,
   ConfirmModal,
@@ -76,6 +79,12 @@ interface Props {
   failoverSuggestion?: ProxyFailoverSuggestion | null;
   isSwitching: boolean;
   antigravityRunning: boolean;
+  tokenUsage: TokenUsageDashboardSnapshot;
+  tokenUsageRange: TokenUsageRangePreset;
+  isLoadingTokenUsage: boolean;
+  onChangeTokenUsageRange: (r: TokenUsageRangePreset) => void;
+  onRefreshTokenUsage: () => void;
+  onOpenTokenUsageDetails: () => void;
   onToggleSelect: (id: string) => void;
   onToggleSelectAll: () => void;
   onClearSelection: () => void;
@@ -84,6 +93,7 @@ interface Props {
   onRefreshSelected: () => void;
   onOpenSwitch: (acc: AntigravityAccount) => void;
   onQuickLaunch: (acc: AntigravityAccount, client: "desktop" | "cli") => void;
+  onIsolatedCli: (acc: AntigravityAccount) => void;
   onSmartSwitchBest: () => void;
   onEditAccount: (acc: AntigravityAccount) => void;
   onReauthAccount: (acc: AntigravityAccount) => void;
@@ -232,6 +242,16 @@ export const AccountsTab: React.FC<Props> = (props) => {
           </button>
         </div>
       )}
+
+      {/* Local Token Summary Strip (1:1 macOS & Cockpit Tools) */}
+      <LocalTokenSummaryBar
+        snapshot={props.tokenUsage}
+        range={props.tokenUsageRange}
+        loading={props.isLoadingTokenUsage}
+        onChangeRange={props.onChangeTokenUsageRange}
+        onRefresh={props.onRefreshTokenUsage}
+        onOpenDetails={props.onOpenTokenUsageDetails}
+      />
 
       {/* Hero Active Account Spotlight Banner (1:1 macOS accounts.png) */}
       {currentAccount && (() => {
@@ -841,6 +861,15 @@ export const AccountsTab: React.FC<Props> = (props) => {
                     {isCurrent ? "启动" : "切号"}
                   </button>
 
+                  <button
+                    className="btn-icon"
+                    style={{ color: "var(--sky)" }}
+                    title="独立多开 agy CLI（隔离登录，不覆盖桌面端与默认 CLI）"
+                    onClick={() => props.onIsolatedCli(acc)}
+                  >
+                    <Terminal size={12.5} />
+                  </button>
+
                   <div className="slot-2fa">
                     {tfa && (
                       <button
@@ -863,7 +892,7 @@ export const AccountsTab: React.FC<Props> = (props) => {
                   </button>
                   <button
                     className="btn-icon"
-                    title="原地重新授权（自动带 login_hint 匹配账号）"
+                    title="原地重新授权（官方 agy 统一授权）"
                     onClick={() => props.onReauthAccount(acc)}
                   >
                     <KeyRound size={12.5} />
@@ -1015,6 +1044,14 @@ export const AccountsTab: React.FC<Props> = (props) => {
                       onClick={() => props.onOpenSwitch(acc)}
                     >
                       <Play size={9.5} fill="currentColor" /> 切换 / 启动
+                    </button>
+                    <button
+                      className="btn-icon"
+                      style={{ color: "var(--sky)" }}
+                      title="独立多开 agy CLI（隔离登录，不覆盖桌面端与默认 CLI）"
+                      onClick={() => props.onIsolatedCli(acc)}
+                    >
+                      <Terminal size={12.5} />
                     </button>
                     <div className="slot-2fa">
                       {tfa && (

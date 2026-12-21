@@ -953,4 +953,149 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertEqual(writtenFile.lastPathComponent, "antigravity-oauth-token-unified")
         XCTAssertTrue(FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("antigravity-oauth-token-unified-session").path))
     }
+
+    func testTokenUsageProtobufDecodingNoDoubleCountingAndFormatting() throws {
+        // Helper to encode protobuf varint and length-delimited fields
+        func varint(_ v: UInt64) -> [UInt8] {
+            var n = v
+            var out: [UInt8] = []
+            repeat {
+                var byte = UInt8(n & 0x7F)
+                n >>= 7
+                if n != 0 { byte |= 0x80 }
+                out.append(byte)
+            } while n != 0
+            return out
+        }
+        func fieldVarint(_ num: UInt64, _ val: UInt64) -> [UInt8] {
+            varint((num << 3) | 0) + varint(val)
+        }
+        func fieldBytes(_ num: UInt64, _ bytes: [UInt8]) -> [UInt8] {
+            varint((num << 3) | 2) + varint(UInt64(bytes.count)) + bytes
+        }
+
+        // Case A: explicit f10 responseOutput + f9 thinking + f3 combined -> MUST NOT double count f3!
+        let usageA =
+            fieldVarint(1, 300) // modelEnum
+            + fieldVarint(2, 1_000) // input
+            + fieldVarint(3, 500) // combined thinking+output
+            + fieldVarint(4, 120) // cacheWrite
+            + fieldVarint(5, 9_000) // cacheRead
+            + fieldVarint(9, 200) // thinking
+            + fieldVarint(10, 300) // explicit responseOutput
+
+        let parsedA = AntigravityProtobufDecoder.parseUsage(Data(usageA))
+        XCTAssertNotNil(parsedA)
+        XCTAssertEqual(parsedA?.inputTokens, 1_000)
+        XCTAssertEqual(parsedA?.thinkingTokens, 200)
+        XCTAssertEqual(parsedA?.outputTokens, 300)
+        XCTAssertEqual(parsedA?.cacheWriteTokens, 120)
+        XCTAssertEqual(parsedA?.cacheReadTokens, 9_000)
+        XCTAssertEqual(parsedA?.totalTokens, 10_620)
+
+        // Case B: missing f10 -> fallback output = max(0, f3 - f9)
+        let usageB =
+            fieldVarint(2, 500)
+            + fieldVarint(3, 450)
+            + fieldVarint(9, 150)
+        let parsedB = AntigravityProtobufDecoder.parseUsage(Data(usageB))
+        XCTAssertEqual(parsedB?.thinkingTokens, 150)
+        XCTAssertEqual(parsedB?.outputTokens, 300)
+        XCTAssertEqual(parsedB?.totalTokens, 950)
+
+        // Case C: gen_metadata wrapping inner (f3=model, f4=usage, f19=modelStr) + f2=stepIndices
+        let inner =
+            fieldVarint(3, 300)
+            + fieldBytes(4, usageA)
+            + fieldBytes(19, Array("gemini-2.5-pro".utf8))
+        let genMeta = fieldBytes(1, inner) + fieldVarint(2, 7)
+        let parsedGen = AntigravityProtobufDecoder.parseGenMetadata(Data(genMeta))
+        XCTAssertEqual(parsedGen.responseModel, "gemini-2.5-pro")
+        XCTAssertEqual(parsedGen.stepIndices, [7])
+        XCTAssertEqual(parsedGen.usage?.totalTokens, 10_620)
+
+        // Compact Chinese number formatter
+        XCTAssertEqual(TokenUsageFormatter.formatCompactChinese(850), "850")
+        XCTAssertEqual(TokenUsageFormatter.formatCompactChinese(2_866_000), "286.6 万")
+        XCTAssertEqual(TokenUsageFormatter.formatCompactChinese(1_757_000_000), "17.57 亿")
+    }
+
+    func testTokenUsageDashboardAggregationFromTranscriptJSONL() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("agylite-usage-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let desktopRoot = tmp.appendingPathComponent("antigravity", isDirectory: true)
+        let cliRoot = tmp.appendingPathComponent("antigravity-cli", isDirectory: true)
+        let desktopLogDir = desktopRoot.appendingPathComponent("brain/conv-desktop-1/.system_generated/logs", isDirectory: true)
+        let cliLogDir = cliRoot.appendingPathComponent("brain/conv-cli-1/.system_generated/logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: desktopLogDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cliLogDir, withIntermediateDirectories: true)
+
+        let nowIso = ISO8601DateFormatter().string(from: Date())
+        let desktopLine = #"{"timestamp":"\#(nowIso)","model":"claude-sonnet-4-5","usage":{"input_tokens":1000,"output_tokens":500,"thinking_tokens":200,"cache_read_input_tokens":9000,"cache_creation_input_tokens":100}}"#
+        let cliLine = #"{"timestamp":"\#(nowIso)","model":"gemini-2.5-pro","usage":{"promptTokenCount":400,"candidatesTokenCount":300,"thoughtsTokenCount":100,"cachedContentTokenCount":600}}"#
+        try (desktopLine + "\n").write(to: desktopLogDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+        try (cliLine + "\n").write(to: cliLogDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+
+        let service = LocalTokenUsageService()
+        let allSnap = service.buildDashboard(range: .thirtyDays, sourceFilter: .all, granularity: .day, forceRescan: true, desktopRoot: desktopRoot, cliRoot: cliRoot)
+        XCTAssertEqual(allSnap.totals.turnCount, 2)
+        XCTAssertEqual(allSnap.conversationCount, 2)
+        XCTAssertEqual(allSnap.totals.inputTokens, 1_400)
+        XCTAssertEqual(allSnap.totals.thinkingTokens, 300)
+        XCTAssertEqual(allSnap.totals.outputTokens, 800)
+        XCTAssertEqual(allSnap.totals.cacheReadTokens, 9_600)
+        XCTAssertEqual(allSnap.totals.cacheWriteTokens, 100)
+        XCTAssertEqual(allSnap.totals.totalTokens, 12_200)
+        XCTAssertEqual(allSnap.byModel.count, 2)
+        XCTAssertEqual(allSnap.heatmap.count, 16 * 7)
+
+        let cliOnly = service.buildDashboard(range: .thirtyDays, sourceFilter: .cli, granularity: .day, forceRescan: true, desktopRoot: desktopRoot, cliRoot: cliRoot)
+        XCTAssertEqual(cliOnly.totals.turnCount, 1)
+        XCTAssertEqual(cliOnly.totals.inputTokens, 400)
+    }
+
+    func testClientVersionSemVerAndIsolatedCLILaunchCommand() throws {
+        XCTAssertEqual(AntigravityLauncherService.parseSemVer(from: "agy version v1.5.32 (build 123)"), "1.5.32")
+        XCTAssertEqual(AntigravityLauncherService.compareVersion("1.5.27", "1.5.28"), .orderedAscending)
+        XCTAssertEqual(AntigravityLauncherService.compareVersion("1.5.28", "1.5.28"), .orderedSame)
+        XCTAssertEqual(AntigravityLauncherService.compareVersion("1.5.32", "1.5.28"), .orderedDescending)
+
+        let oldStatus = ClientVersionStatus(desktopInstalled: true, desktopVersion: "2.42.0", cliInstalled: true, cliVersion: "1.5.25")
+        XCTAssertTrue(oldStatus.cliNeedsUpgrade)
+        let okStatus = ClientVersionStatus(desktopInstalled: true, desktopVersion: "2.42.0", cliInstalled: true, cliVersion: "1.5.32")
+        XCTAssertFalse(okStatus.cliNeedsUpgrade)
+
+        let tmpCLI = FileManager.default.temporaryDirectory.appendingPathComponent("fake-agy-\(UUID().uuidString)")
+        try "#!/bin/sh\necho ok\n".write(to: tmpCLI, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmpCLI.path)
+        defer { try? FileManager.default.removeItem(at: tmpCLI) }
+
+        let token = TokenInfo(
+            accessToken: "ya29.iso",
+            refreshToken: "1//iso",
+            grantedScopes: TokenInfo.flexibleAPIScope,
+            oauthClientKey: TokenInfo.unifiedOAuthClientKey
+        )
+        let acc = AntigravityAccount(id: "iso-test-acc", email: "iso@gmail.com", token: token)
+        defer {
+            try? FileManager.default.removeItem(at: AntigravityLauncherService.isolatedCLIProfileDirectory(for: acc.id))
+        }
+
+        let cmd = try AntigravityLauncherService.buildIsolatedCLILaunchCommand(
+            account: acc,
+            cliPath: tmpCLI.path,
+            workingDirectory: "",
+            proxy: .proxyURL("http://127.0.0.1:48889")
+        )
+        XCTAssertTrue(cmd.contains("HOME="))
+        XCTAssertTrue(cmd.contains("GEMINI_HOME="))
+        XCTAssertTrue(cmd.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'"))
+        XCTAssertTrue(cmd.contains("https_proxy='http://127.0.0.1:48889'"))
+        XCTAssertTrue(cmd.contains("http_proxy='http://127.0.0.1:48889'") || cmd.contains("http_proxy='socks5h://127.0.0.1:48889'"))
+
+        let profileDir = AntigravityLauncherService.isolatedCLIProfileDirectory(for: acc.id)
+        let cliCredsDir = profileDir.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cliCredsDir.appendingPathComponent("antigravity-oauth-token-unified").path))
+    }
 }

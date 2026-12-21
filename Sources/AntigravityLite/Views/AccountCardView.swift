@@ -20,6 +20,7 @@ struct AccountCardView: View {
 
     let onToggleSelect: () -> Void
     let onSwitch: () -> Void
+    let onIsolatedCLI: () -> Void
     let onCopyTwoFactor: (() -> Void)?
     let onRefresh: () -> Void
     let onReauth: () -> Void
@@ -218,6 +219,14 @@ struct AccountCardView: View {
                 .buttonStyle(.plain)
                 .help("选择 Antigravity 桌面端或 CLI 切号 / 启动")
 
+                StudioIconButton(
+                    systemName: "terminal",
+                    tooltip: "独立多开 agy CLI（隔离登录，不覆盖桌面端与默认 CLI）",
+                    hoverTint: StudioTheme.sky,
+                    size: 28,
+                    action: onIsolatedCLI
+                )
+
                 if hasTwoFactor, let onCopyTwoFactor {
                     StudioIconButton(
                         systemName: "lock.shield.fill",
@@ -242,7 +251,7 @@ struct AccountCardView: View {
 
                 StudioIconButton(
                     systemName: "key",
-                    tooltip: "原地重新授权（自动带 login_hint 匹配 Chrome 资料）",
+                    tooltip: "原地重新授权（官方 agy 统一授权）",
                     size: 28,
                     action: onReauth
                 )
@@ -384,6 +393,14 @@ struct AccountCardView: View {
                         .foregroundStyle(.black.opacity(0.9))
                     }
                     .buttonStyle(.plain)
+
+                    StudioIconButton(
+                        systemName: "terminal",
+                        tooltip: "独立多开 agy CLI（隔离登录，不覆盖桌面端与默认 CLI）",
+                        hoverTint: StudioTheme.sky,
+                        size: 28,
+                        action: onIsolatedCLI
+                    )
 
                     if hasTwoFactor, let onCopyTwoFactor {
                         StudioIconButton(

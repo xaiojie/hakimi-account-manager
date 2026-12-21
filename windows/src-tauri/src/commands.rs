@@ -1,5 +1,5 @@
 use crate::credentials;
-use crate::launcher;
+use crate::launcher::{self, ClientVersionStatus};
 use crate::mihomo;
 use crate::models::{
     AccountProxyConfig, AntigravityAccount, AppReleaseInfo, AppSettings, InstalledPlugin,
@@ -12,6 +12,7 @@ use crate::plugins;
 use crate::proxy_router;
 use crate::quota;
 use crate::store;
+use crate::token_usage::{self, TokenUsageDashboardSnapshot};
 use crate::totp::{self, TwoFactorCode};
 use crate::updater;
 use serde::Serialize;
@@ -32,6 +33,7 @@ pub struct BootstrapPayload {
     pub routes: Vec<ProxyRouteStats>,
     pub recommended_best: Option<RecommendedAccountCandidate>,
     pub antigravity_running: bool,
+    pub client_versions: ClientVersionStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -252,6 +254,10 @@ fn build_bootstrap(state: &PersistedState) -> BootstrapPayload {
         &state.accounts,
         state.current_account_id.as_deref(),
     );
+    let client_versions = launcher::detect_client_versions(
+        &state.settings.desktop_launch_path,
+        &state.settings.cli_launch_path,
+    );
     BootstrapPayload {
         state: state.clone(),
         system_active_email: credentials::detect_current_active_email(),
@@ -262,6 +268,7 @@ fn build_bootstrap(state: &PersistedState) -> BootstrapPayload {
         routes: proxy_router::list_all_stats(),
         recommended_best,
         antigravity_running: launcher::is_antigravity_desktop_running(),
+        client_versions,
     }
 }
 
@@ -1803,6 +1810,106 @@ pub async fn build_cli_command(
     let eff_cli = cli_path.unwrap_or(settings.cli_launch_path);
     let eff_dir = working_dir.unwrap_or(settings.cli_working_directory);
     Ok(launcher::build_cli_launch_command(&eff_cli, &eff_dir, &proxy))
+}
+
+#[tauri::command]
+pub async fn get_token_usage_dashboard(
+    range: Option<String>,
+    source_filter: Option<String>,
+    granularity: Option<String>,
+    force_rescan: Option<bool>,
+) -> Result<TokenUsageDashboardSnapshot, String> {
+    let r = range.unwrap_or_else(|| "30d".to_string());
+    let s = source_filter.unwrap_or_else(|| "all".to_string());
+    let g = granularity.unwrap_or_else(|| "day".to_string());
+    let f = force_rescan.unwrap_or(false);
+    tokio::task::spawn_blocking(move || token_usage::build_dashboard(&r, &s, &g, f))
+        .await
+        .map_err(|e| format!("扫描本地 Token 用量失败: {e}"))
+}
+
+#[tauri::command]
+pub async fn detect_client_versions_cmd(
+    app_state: State<'_, AppState>,
+) -> Result<ClientVersionStatus, String> {
+    let (desktop_path, cli_path) = {
+        let guard = app_state.0.lock().map_err(|_| "状态锁异常".to_string())?;
+        (
+            guard.settings.desktop_launch_path.clone(),
+            guard.settings.cli_launch_path.clone(),
+        )
+    };
+    tokio::task::spawn_blocking(move || launcher::detect_client_versions(&desktop_path, &cli_path))
+        .await
+        .map_err(|e| format!("检测客户端版本失败: {e}"))
+}
+
+#[tauri::command]
+pub async fn build_isolated_cli_command(
+    app_state: State<'_, AppState>,
+    account_id: String,
+    cli_path: Option<String>,
+    working_dir: Option<String>,
+) -> Result<String, String> {
+    let (account, settings, binary_path) = {
+        let guard = app_state.0.lock().map_err(|_| "状态锁异常".to_string())?;
+        let acc = guard
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+            .ok_or_else(|| "未找到目标账号".to_string())?;
+        let status = mihomo::detect_engine_status(&guard.settings.custom_mihomo_binary_path);
+        (acc, guard.settings.clone(), status.binary_path)
+    };
+    let proxy = mihomo::resolve_live_proxy(Some(&account), &settings, binary_path.as_deref())
+        .await
+        .unwrap_or(ResolvedProxy::FollowSystem);
+    let eff_cli = cli_path.unwrap_or(settings.cli_launch_path);
+    let eff_dir = working_dir.unwrap_or(settings.cli_working_directory);
+    launcher::build_isolated_cli_launch_command(&account, &eff_cli, &eff_dir, &proxy)
+}
+
+#[tauri::command]
+pub async fn launch_isolated_cli(
+    app_state: State<'_, AppState>,
+    account_id: String,
+    cli_path: Option<String>,
+    working_dir: Option<String>,
+    terminal: Option<String>,
+) -> Result<String, String> {
+    let (account, settings, binary_path) = {
+        let guard = app_state.0.lock().map_err(|_| "状态锁异常".to_string())?;
+        let acc = guard
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+            .ok_or_else(|| "未找到目标账号".to_string())?;
+        let status = mihomo::detect_engine_status(&guard.settings.custom_mihomo_binary_path);
+        (acc, guard.settings.clone(), status.binary_path)
+    };
+    let proxy = mihomo::resolve_live_proxy(Some(&account), &settings, binary_path.as_deref())
+        .await
+        .unwrap_or(ResolvedProxy::FollowSystem);
+    let eff_cli = cli_path.unwrap_or(settings.cli_launch_path);
+    let eff_dir = working_dir.unwrap_or(settings.cli_working_directory);
+    let eff_term = terminal.unwrap_or(settings.default_terminal);
+    launcher::launch_isolated_cli_in_terminal(&account, &eff_cli, &eff_dir, &eff_term, &proxy)?;
+    Ok(account.email)
+}
+
+#[tauri::command]
+pub async fn launch_cli_update(app_state: State<'_, AppState>) -> Result<(), String> {
+    let (cli_path, terminal) = {
+        let guard = app_state.0.lock().map_err(|_| "状态锁异常".to_string())?;
+        (
+            guard.settings.cli_launch_path.clone(),
+            guard.settings.default_terminal.clone(),
+        )
+    };
+    let proxy = resolve_current_or_global_proxy(&app_state).await;
+    launcher::launch_cli_update_in_terminal(&cli_path, &terminal, &proxy)
 }
 
 async fn resolve_current_or_global_proxy(app_state: &State<'_, AppState>) -> ResolvedProxy {

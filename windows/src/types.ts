@@ -258,6 +258,109 @@ export interface OAuthSessionInfo {
   expectedEmail?: string | null;
 }
 
+export interface ClientVersionStatus {
+  desktopInstalled: boolean;
+  desktopVersion?: string | null;
+  cliInstalled: boolean;
+  cliVersion?: string | null;
+  cliSupportsUnifiedOauth: boolean;
+  cliSupportsQuota: boolean;
+  cliNeedsUpgrade: boolean;
+}
+
+export type TokenUsageRangePreset = "today" | "7d" | "30d" | "month" | "all";
+export type TokenUsageSourceFilter = "all" | "desktop" | "cli";
+export type TokenUsageGranularity = "hour" | "day" | "week";
+
+export interface TokenUsageTotals {
+  inputTokens: number;
+  thinkingTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  turnCount: number;
+  cacheHitRatePercent: number;
+}
+
+export interface TokenUsageTrendPoint {
+  id: string;
+  label: string;
+  fullLabel: string;
+  inputTokens: number;
+  thinkingTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  turnCount: number;
+}
+
+export interface TokenUsageHeatmapDay {
+  id: string;
+  dateLabel: string;
+  totalTokens: number;
+  turnCount: number;
+  intensity: number;
+}
+
+export interface TokenUsageModelRow {
+  id: string;
+  modelName: string;
+  inputTokens: number;
+  thinkingTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  turnCount: number;
+  sharePercent: number;
+}
+
+export interface TokenUsageWorkspaceRow {
+  id: string;
+  workspaceName: string;
+  workspacePath: string;
+  totalTokens: number;
+  turnCount: number;
+  conversationCount: number;
+  sharePercent: number;
+}
+
+export interface TokenUsageConversationRow {
+  id: string;
+  title: string;
+  workspaceName: string;
+  source: string;
+  primaryModel: string;
+  lastModifiedTs: number;
+  inputTokens: number;
+  thinkingTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  turnCount: number;
+}
+
+export interface TokenUsageDashboardSnapshot {
+  range: string;
+  sourceFilter: string;
+  granularity: string;
+  totals: TokenUsageTotals;
+  conversationCount: number;
+  desktopConversationCount: number;
+  cliConversationCount: number;
+  activeDays: number;
+  trend: TokenUsageTrendPoint[];
+  heatmap: TokenUsageHeatmapDay[];
+  byModel: TokenUsageModelRow[];
+  byWorkspace: TokenUsageWorkspaceRow[];
+  conversations: TokenUsageConversationRow[];
+  scannedAtTs: number;
+  scanDurationMs: number;
+}
+
 export interface BootstrapPayload {
   state: PersistedState;
   systemActiveEmail?: string | null;
@@ -268,6 +371,7 @@ export interface BootstrapPayload {
   routes: ProxyRouteStats[];
   recommendedBest?: RecommendedAccountCandidate | null;
   antigravityRunning: boolean;
+  clientVersions: ClientVersionStatus;
 }
 
 export interface SwitchOutcome {

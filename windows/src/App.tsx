@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AlertTriangle,
   ArrowDownCircle,
+  BarChart3,
   CheckCircle2,
   Contrast,
   Copy as RestoreIcon,
@@ -38,6 +39,11 @@ import {
 import { PluginsTab } from "./components/PluginsTab";
 import { ProxyTab } from "./components/ProxyTab";
 import { computeAdaptiveCardVars } from "./components/StudioUI";
+import {
+  EMPTY_TOKEN_USAGE_SNAPSHOT,
+  formatCompactChinese,
+  TokenUsageTab,
+} from "./components/TokenUsageTab";
 import { TwoFactorTab } from "./components/TwoFactorTab";
 import type {
   AccountProxyConfig,
@@ -50,11 +56,15 @@ import type {
   OAuthSessionInfo,
   ProxyExitInfo,
   ProxyFailoverSuggestion,
+  TokenUsageDashboardSnapshot,
+  TokenUsageGranularity,
+  TokenUsageRangePreset,
+  TokenUsageSourceFilter,
   TwoFactorCode,
   TwoFactorEntry,
 } from "./types";
 
-type TabId = "accounts" | "proxy" | "twoFactor" | "plugins";
+type TabId = "accounts" | "usage" | "proxy" | "twoFactor" | "plugins";
 
 const safeCurrentWindow = () => {
   try {
@@ -124,6 +134,17 @@ export default function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
 
+  // Local Token Usage & Client Version State
+  const [tokenUsage, setTokenUsage] = useState<TokenUsageDashboardSnapshot>(
+    EMPTY_TOKEN_USAGE_SNAPSHOT
+  );
+  const [tokenUsageRange, setTokenUsageRange] = useState<TokenUsageRangePreset>("30d");
+  const [tokenUsageSource, setTokenUsageSource] = useState<TokenUsageSourceFilter>("all");
+  const [tokenUsageGranularity, setTokenUsageGranularity] =
+    useState<TokenUsageGranularity>("day");
+  const [isLoadingTokenUsage, setIsLoadingTokenUsage] = useState(false);
+  const [isCheckingClientVersions, setIsCheckingClientVersions] = useState(false);
+
   const [toast, setToast] = useState<{ text: string; isError: boolean } | null>(null);
 
   const notify = useCallback((text: string, isError = false) => {
@@ -142,6 +163,79 @@ export default function App() {
       const msg = String(e);
       setBootError(msg);
       notify(msg, true);
+    }
+  }, [notify]);
+
+  const loadTokenUsage = useCallback(
+    async (
+      range: TokenUsageRangePreset,
+      source: TokenUsageSourceFilter,
+      granularity: TokenUsageGranularity,
+      forceRescan = false
+    ) => {
+      setIsLoadingTokenUsage(true);
+      try {
+        const snap = await api.getTokenUsageDashboard(range, source, granularity, forceRescan);
+        setTokenUsage(snap);
+      } catch {
+        // read-only local scan error ignored silently on boot
+      } finally {
+        setIsLoadingTokenUsage(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    loadTokenUsage(tokenUsageRange, tokenUsageSource, tokenUsageGranularity, false);
+  }, [tokenUsageRange, tokenUsageSource, tokenUsageGranularity, loadTokenUsage]);
+
+  const refreshClientVersions = useCallback(async () => {
+    setIsCheckingClientVersions(true);
+    try {
+      const versions = await api.detectClientVersions();
+      setBoot((prev) => (prev ? { ...prev, clientVersions: versions } : prev));
+    } catch (e) {
+      notify(String(e), true);
+    } finally {
+      setIsCheckingClientVersions(false);
+    }
+  }, [notify]);
+
+  const handleLaunchIsolatedCli = useCallback(
+    async (
+      account: AntigravityAccount,
+      cliPath?: string | null,
+      workingDir?: string | null,
+      terminal?: string | null
+    ) => {
+      setIsSwitching(true);
+      setSwitchError(null);
+      try {
+        await api.launchIsolatedCli(
+          account.id,
+          cliPath ?? null,
+          workingDir ?? null,
+          terminal ?? null
+        );
+        setSwitchAccount(null);
+        notify(`已独立多开 agy CLI：${account.email}（隔离凭证，不覆盖桌面端与默认登录）`);
+      } catch (e) {
+        setSwitchError(String(e));
+        notify(String(e), true);
+      } finally {
+        setIsSwitching(false);
+      }
+    },
+    [notify]
+  );
+
+  const handleLaunchCliUpdate = useCallback(async () => {
+    try {
+      await api.launchCliUpdate();
+      notify("已在终端中启动 agy CLI 升级 / 安装流程");
+    } catch (e) {
+      notify(String(e), true);
     }
   }, [notify]);
 
@@ -589,6 +683,17 @@ export default function App() {
               <span className="pill-count">{boot.state.accounts.length}</span>
             </button>
             <button
+              className={`nav-pill ${tab === "usage" ? "active" : ""}`}
+              onClick={() => setTab("usage")}
+            >
+              <BarChart3 size={12.5} /> 用量
+              <span className="pill-count">
+                {tokenUsage.totals.totalTokens > 0
+                  ? formatCompactChinese(tokenUsage.totals.totalTokens)
+                  : "本地"}
+              </span>
+            </button>
+            <button
               className={`nav-pill ${tab === "proxy" ? "active" : ""}`}
               onClick={() => setTab("proxy")}
             >
@@ -629,6 +734,19 @@ export default function App() {
                   <Plus size={12.5} strokeWidth={2.8} /> 添加账号
                 </button>
               </>
+            )}
+
+            {tab === "usage" && (
+              <button
+                className="btn-icon sz-30"
+                title="重新扫描本地 Antigravity 与 agy CLI 用量日志"
+                disabled={isLoadingTokenUsage}
+                onClick={() =>
+                  loadTokenUsage(tokenUsageRange, tokenUsageSource, tokenUsageGranularity, true)
+                }
+              >
+                <RefreshCw size={13} className={isLoadingTokenUsage ? "spin" : ""} />
+              </button>
             )}
 
             {tab === "proxy" && (
@@ -684,6 +802,52 @@ export default function App() {
                 <ArrowDownCircle size={12.5} /> v{availableUpdate.version}
               </button>
             )}
+
+            {/* Desktop & agy CLI Version Status Pill */}
+            {(() => {
+              const cv = boot.clientVersions;
+              const desktopText = cv.desktopVersion
+                ? `桌面版 v${cv.desktopVersion}`
+                : cv.desktopInstalled
+                ? "桌面版已装"
+                : "桌面版未装";
+              const warn = !cv.desktopInstalled || cv.cliNeedsUpgrade;
+              const tooltip =
+                `Antigravity 桌面版：${cv.desktopVersion ? `v${cv.desktopVersion}` : cv.desktopInstalled ? "已安装" : "未检测到"}\n` +
+                `agy CLI：${cv.cliVersion ? `v${cv.cliVersion}` : cv.cliInstalled ? "已安装" : "未检测到"}` +
+                (cv.cliNeedsUpgrade
+                  ? "\n⚠ 统一授权要求 agy ≥ v1.5.28，点击打开设置一键升级"
+                  : "\n点击打开设置管理客户端路径与版本");
+              return (
+                <button
+                  className="btn capsule mono"
+                  style={{
+                    padding: "5px 9px",
+                    fontSize: 10.5,
+                    background: warn
+                      ? "rgba(250, 168, 37, 0.14)"
+                      : "rgba(56, 189, 248, 0.14)",
+                    border: `1px solid ${
+                      warn ? "rgba(250, 168, 37, 0.42)" : "rgba(56, 189, 248, 0.42)"
+                    }`,
+                    color: warn ? "var(--amber)" : "var(--sky)",
+                  }}
+                  title={tooltip}
+                  onClick={() => setShowSettings(true)}
+                >
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: "50%",
+                      background: warn ? "var(--amber)" : "var(--mint)",
+                      display: "inline-block",
+                    }}
+                  />
+                  {desktopText}
+                </button>
+              );
+            })()}
 
             <button
               className={`btn capsule ${settings.proxyEnabled ? "btn-mint" : "btn-secondary"}`}
@@ -883,6 +1047,14 @@ export default function App() {
               failoverSuggestion={failoverSuggestion}
               isSwitching={isSwitching}
               antigravityRunning={boot.antigravityRunning}
+              tokenUsage={tokenUsage}
+              tokenUsageRange={tokenUsageRange}
+              isLoadingTokenUsage={isLoadingTokenUsage}
+              onChangeTokenUsageRange={(r) => setTokenUsageRange(r)}
+              onRefreshTokenUsage={() =>
+                loadTokenUsage(tokenUsageRange, tokenUsageSource, tokenUsageGranularity, true)
+              }
+              onOpenTokenUsageDetails={() => setTab("usage")}
               onToggleSelect={(id) =>
                 setSelectedIds((prev) => {
                   const n = new Set(prev);
@@ -911,6 +1083,7 @@ export default function App() {
                 setSwitchAccount(acc);
               }}
               onQuickLaunch={(acc, client) => performSwitch(acc, client, true)}
+              onIsolatedCli={(acc) => handleLaunchIsolatedCli(acc)}
               onSmartSwitchBest={() => {
                 const best = boot.recommendedBest;
                 if (!best) return;
@@ -1009,6 +1182,22 @@ export default function App() {
                   notify(`导出账号失败：${String(e)}`, true);
                 }
               }}
+            />
+          )}
+
+          {tab === "usage" && (
+            <TokenUsageTab
+              snapshot={tokenUsage}
+              range={tokenUsageRange}
+              sourceFilter={tokenUsageSource}
+              granularity={tokenUsageGranularity}
+              loading={isLoadingTokenUsage}
+              onChangeRange={(r) => setTokenUsageRange(r)}
+              onChangeSource={(s) => setTokenUsageSource(s)}
+              onChangeGranularity={(g) => setTokenUsageGranularity(g)}
+              onRefresh={() =>
+                loadTokenUsage(tokenUsageRange, tokenUsageSource, tokenUsageGranularity, true)
+              }
             />
           )}
 
@@ -1408,6 +1597,9 @@ export default function App() {
           onSavePaths={(patch) => patchSettings(patch, true)}
           onDetectPaths={() => api.detectClientPaths()}
           onConfirm={(client, launch) => performSwitch(switchAccount, client, launch)}
+          onConfirmIsolatedCli={(cliPath, workDir, terminal) =>
+            handleLaunchIsolatedCli(switchAccount, cliPath, workDir, terminal)
+          }
           onClose={() => setSwitchAccount(null)}
         />
       )}
@@ -1445,6 +1637,10 @@ export default function App() {
         <SettingsModal
           settings={settings}
           appVersion={boot.appVersion}
+          clientVersions={boot.clientVersions}
+          checkingClientVersions={isCheckingClientVersions}
+          onRefreshClientVersions={refreshClientVersions}
+          onLaunchCliUpdate={handleLaunchCliUpdate}
           availableUpdate={availableUpdate}
           checkingUpdate={checkingUpdate}
           onLivePreviewAppearance={(patch) => patchSettings(patch, false)}

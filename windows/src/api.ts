@@ -5,6 +5,7 @@ import type {
   AppReleaseInfo,
   AppSettings,
   BootstrapPayload,
+  ClientVersionStatus,
   ExportAccountsResult,
   ImportAccountsResult,
   InstalledPlugin,
@@ -14,6 +15,10 @@ import type {
   ProxyExitInfo,
   SwitchOutcome,
   TelemetrySnapshot,
+  TokenUsageDashboardSnapshot,
+  TokenUsageGranularity,
+  TokenUsageRangePreset,
+  TokenUsageSourceFilter,
   TwoFactorCode,
   TwoFactorEntry,
 } from "./types";
@@ -62,6 +67,42 @@ export const api = {
       cliPath: cliPath ?? null,
       workingDir: workingDir ?? null,
     }),
+  buildIsolatedCliCommand: (
+    accountId: string,
+    cliPath?: string | null,
+    workingDir?: string | null
+  ) =>
+    invoke<string>("build_isolated_cli_command", {
+      accountId,
+      cliPath: cliPath ?? null,
+      workingDir: workingDir ?? null,
+    }),
+  launchIsolatedCli: (
+    accountId: string,
+    cliPath?: string | null,
+    workingDir?: string | null,
+    terminal?: string | null
+  ) =>
+    invoke<string>("launch_isolated_cli", {
+      accountId,
+      cliPath: cliPath ?? null,
+      workingDir: workingDir ?? null,
+      terminal: terminal ?? null,
+    }),
+  getTokenUsageDashboard: (
+    range: TokenUsageRangePreset,
+    sourceFilter: TokenUsageSourceFilter,
+    granularity: TokenUsageGranularity,
+    forceRescan = false
+  ) =>
+    invoke<TokenUsageDashboardSnapshot>("get_token_usage_dashboard", {
+      range,
+      sourceFilter,
+      granularity,
+      forceRescan,
+    }),
+  detectClientVersions: () => invoke<ClientVersionStatus>("detect_client_versions_cmd"),
+  launchCliUpdate: () => invoke<void>("launch_cli_update"),
 
   downloadMihomoKernel: () => invoke<MihomoEngineStatus>("download_mihomo_kernel"),
   importLocalMihomoKernel: (path: string) =>
