@@ -53,18 +53,18 @@ export const OAuthModal: React.FC<{
       <div className="modal-panel" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
         <StudioSheetHeader
           icon={<KeyRound size={14} />}
-          title={targetEmail ? `重新授权：${targetEmail}` : "通过 Google OAuth 添加账号"}
-          subtitle="本地回环回调自动接收授权，支持手动粘贴回调链接兜底"
+          title={targetEmail ? `重新授权：${targetEmail}` : "Google 官方统一授权添加账号"}
+          subtitle="经由官方 agy CLI 统一授权通道，复制浏览器授权码提交即可"
           onClose={onClose}
         />
 
         <p style={{ color: "var(--ink-secondary)", fontSize: 12.5, lineHeight: 1.65 }}>
-          已启动本地回环回调服务并自动打开系统默认浏览器，请在浏览器中完成 Google 登录并授权；若浏览器未能自动跳回，可将地址栏完整回调 URL 粘贴到下方手动提交。
+          已通过官方 agy CLI 生成统一授权链接并在浏览器中打开。请完成 Google 登录并同意授权，随后将页面显示的授权码（或完整回调 URL）粘贴到下方提交。
         </p>
 
         {session && (
           <div style={{ display: "flex", gap: 8 }}>
-            <button className="btn btn-primary" onClick={() => onOpenBrowser(session.authUrl)}>
+            <button className="btn btn-secondary" onClick={() => onOpenBrowser(session.authUrl)}>
               <ExternalLink size={12.5} /> 重新打开授权页面
             </button>
             <button
@@ -82,22 +82,22 @@ export const OAuthModal: React.FC<{
         )}
 
         <div className="surface-well" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 7 }}>
-          <div style={{ fontSize: 11.5, color: "var(--ink-secondary)", fontWeight: 600 }}>
-            手动粘贴回调链接（选填）
+          <div style={{ fontSize: 11.5, color: "var(--ink-primary)", fontWeight: 600 }}>
+            粘贴浏览器显示的授权码（或完整回调 URL）
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             <input
               className="input mono"
-              placeholder="http://localhost:xxxxx/oauth-callback?code=..."
+              placeholder="粘贴 4/0A... 授权码或 https://antigravity.google/oauth-callback?code=..."
               value={manual}
               onChange={(e) => setManual(e.target.value)}
             />
             <button
-              className="btn btn-mint"
+              className="btn btn-primary"
               disabled={!manual.trim() || busy}
               onClick={() => onCompleteManual(manual)}
             >
-              提交
+              {busy ? "提交中..." : "提交授权码"}
             </button>
           </div>
         </div>
@@ -1138,6 +1138,21 @@ export const SettingsModal: React.FC<{
             <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--amber)" }}>
               网络与自动刷新
             </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>启用全局代理</div>
+                <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                  关闭后，启动 Antigravity / agy CLI 与刷新额度均不走代理
+                </div>
+              </div>
+              <StudioSwitch
+                checked={draft.proxyEnabled}
+                onChange={(v) => setDraft({ ...draft, proxyEnabled: v })}
+              />
+            </div>
+
+            <div className="hairline-divider" />
 
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>备用全局代理 URL</span>

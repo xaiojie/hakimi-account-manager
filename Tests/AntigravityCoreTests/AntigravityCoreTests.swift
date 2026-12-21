@@ -872,4 +872,85 @@ final class AntigravityCoreTests: XCTestCase {
         let decodedPlain = try AccountStore.decodeTransferBundle(from: plainData)
         XCTAssertEqual(decodedPlain.accounts.count, 2)
     }
+
+    func testGlobalProxyMasterSwitchOffBypassesAllProxyInjection() async throws {
+        let preset = ProxyPreset(name: "节点A", url: "socks5://127.0.0.1:7891")
+        let settings = AppSettings(
+            globalProxyURL: "http://127.0.0.1:7890",
+            proxyPresets: [preset],
+            proxyEnabled: false
+        )
+        let accPreset = AntigravityAccount(
+            id: "p1",
+            email: "a@gmail.com",
+            token: TokenInfo(accessToken: "a", refreshToken: "r"),
+            proxyConfig: AccountProxyConfig(mode: .preset, presetId: preset.id)
+        )
+        let accCustom = AntigravityAccount(
+            id: "p2",
+            email: "b@gmail.com",
+            token: TokenInfo(accessToken: "a", refreshToken: "r"),
+            proxyConfig: AccountProxyConfig(mode: .custom, customURL: "http://127.0.0.1:9999")
+        )
+
+        XCTAssertEqual(ProxyResolver.resolve(account: accPreset, settings: settings), .followSystem)
+        XCTAssertEqual(ProxyResolver.resolve(account: accCustom, settings: settings), .followSystem)
+        let live1 = try await ProxyResolver.resolveLive(account: accPreset, settings: settings, mihomoBinaryPath: nil)
+        let liveGlobal = try await ProxyResolver.resolveGlobalLive(settings: settings, mihomoBinaryPath: nil)
+        XCTAssertEqual(live1, .followSystem)
+        XCTAssertEqual(liveGlobal, .followSystem)
+        XCTAssertTrue(ProxyResolver.environmentPairs(for: live1).isEmpty)
+        XCTAssertTrue(ProxyResolver.desktopLaunchArgs(for: live1).isEmpty)
+        XCTAssertEqual(ProxyResolver.displayBadge(for: accPreset, settings: settings), "代理已关闭（不走代理）")
+    }
+
+    func testUnifiedCLIOAuthParsingAndIsolatedCredentialLayout() throws {
+        let fullURL = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com&code_challenge=abc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fflexible-api&state=xyz"
+        let partialOutput = "Open this URL:\n  " + String(fullURL.dropLast(12))
+        XCTAssertNil(GoogleOAuthService.extractCompleteAuthURL(from: partialOutput, reachedEOF: false))
+
+        let completeOutput = "Open this URL:\n  \(fullURL)\n\nPaste code:"
+        XCTAssertEqual(
+            GoogleOAuthService.extractCompleteAuthURL(from: completeOutput, reachedEOF: false)?.absoluteString,
+            fullURL
+        )
+
+        XCTAssertEqual(
+            GoogleOAuthService.parseStatusEmail(from: "Signed in as nymhs8je@gmail.com (Google OAuth).\n"),
+            "nymhs8je@gmail.com"
+        )
+        XCTAssertNil(GoogleOAuthService.parseStatusEmail(from: "Not signed in"))
+
+        let rawTokenJSON = """
+        {
+          "token": {
+            "access_token": "ya29.unified",
+            "refresh_token": "1//unified-refresh",
+            "token_type": "Bearer",
+            "expiry": "2099-01-02T03:04:05Z"
+          },
+          "auth_method": "consumer",
+          "unified": true,
+          "id_token_email": "nymhs8je@gmail.com"
+        }
+        """
+        let (parsedToken, parsedEmail) = try GoogleOAuthService.parseCLITokenFileJSON(
+            Data(rawTokenJSON.utf8),
+            fromUnifiedFile: true
+        )
+        XCTAssertEqual(parsedEmail, "nymhs8je@gmail.com")
+        XCTAssertTrue(parsedToken.isUnifiedOAuth)
+        XCTAssertEqual(parsedToken.oauthClientKey, TokenInfo.unifiedOAuthClientKey)
+        XCTAssertEqual(parsedToken.grantedScopes, TokenInfo.flexibleAPIScope)
+
+        let unifiedAccount = AntigravityAccount(email: "nymhs8je@gmail.com", token: parsedToken)
+        let payloadJSON = try AntigravityCredentialService.buildCredentialPayloadJSON(for: unifiedAccount, includeEmailHint: false)
+        XCTAssertTrue(payloadJSON.contains("\"unified\":true"))
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("agylite-unified-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let writtenFile = try AntigravityCredentialService.writeIsolatedCLIProfile(for: unifiedAccount, into: tmpDir)
+        XCTAssertEqual(writtenFile.lastPathComponent, "antigravity-oauth-token-unified")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("antigravity-oauth-token-unified-session").path))
+    }
 }

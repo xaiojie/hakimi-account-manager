@@ -3,6 +3,10 @@ import Foundation
 // MARK: - Token & Account Models
 
 public struct TokenInfo: Codable, Equatable, Sendable {
+    public static let unifiedOAuthClientKey = "antigravity_unified"
+    public static let flexibleAPIScope = "https://www.googleapis.com/auth/flexible-api"
+    public static let unifiedCloudClientId = "884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com"
+
     public var accessToken: String
     public var refreshToken: String
     public var expiresIn: Int64
@@ -11,6 +15,7 @@ public struct TokenInfo: Codable, Equatable, Sendable {
     public var idToken: String?
     public var grantedScopes: String?
     public var projectId: String?
+    public var oauthClientKey: String?
 
     public init(
         accessToken: String,
@@ -20,7 +25,8 @@ public struct TokenInfo: Codable, Equatable, Sendable {
         tokenType: String = "Bearer",
         idToken: String? = nil,
         grantedScopes: String? = nil,
-        projectId: String? = nil
+        projectId: String? = nil,
+        oauthClientKey: String? = nil
     ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
@@ -30,11 +36,49 @@ public struct TokenInfo: Codable, Equatable, Sendable {
         self.idToken = idToken
         self.grantedScopes = grantedScopes
         self.projectId = projectId
+        self.oauthClientKey = oauthClientKey
     }
 
     public var isExpiredOrExpiringSoon: Bool {
         let now = Int64(Date().timeIntervalSince1970)
         return expiryTimestamp <= now + 180
+    }
+
+    public var isUnifiedOAuth: Bool {
+        if let key = oauthClientKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           key == Self.unifiedOAuthClientKey {
+            return true
+        }
+        if let scopes = grantedScopes?.split(whereSeparator: { $0.isWhitespace }),
+           scopes.contains(where: { $0.caseInsensitiveCompare(Self.flexibleAPIScope) == .orderedSame }) {
+            return true
+        }
+        if let idToken, Self.extractClientIdFromJWT(idToken) == Self.unifiedCloudClientId {
+            return true
+        }
+        return false
+    }
+
+    public static func extractClientIdFromJWT(_ jwt: String) -> String? {
+        let segments = jwt.split(separator: ".")
+        guard segments.count >= 2 else { return nil }
+        var base64 = String(segments[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while base64.count % 4 != 0 {
+            base64.append("=")
+        }
+        guard let data = Data(base64Encoded: base64),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let azp = json["azp"] as? String, !azp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return azp.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let aud = json["aud"] as? String, !aud.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return aud.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
     }
 }
 
@@ -562,6 +606,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var lowQuotaThresholdPercent: Int
     public var didMigrateDefaultAutoRefresh: Bool
     public var localPortMappings: [LocalProxyPortMapping]
+    public var proxyEnabled: Bool
 
     public init(
         desktopLaunchPath: String = "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
@@ -586,7 +631,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         lowQuotaNotificationEnabled: Bool = true,
         lowQuotaThresholdPercent: Int = 10,
         didMigrateDefaultAutoRefresh: Bool = true,
-        localPortMappings: [LocalProxyPortMapping] = []
+        localPortMappings: [LocalProxyPortMapping] = [],
+        proxyEnabled: Bool = true
     ) {
         self.desktopLaunchPath = desktopLaunchPath
         self.cliLaunchPath = cliLaunchPath
@@ -611,6 +657,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lowQuotaThresholdPercent = lowQuotaThresholdPercent
         self.didMigrateDefaultAutoRefresh = didMigrateDefaultAutoRefresh
         self.localPortMappings = localPortMappings
+        self.proxyEnabled = proxyEnabled
     }
 
     // Resilient decoding so existing v1 state.json migrates seamlessly
@@ -643,6 +690,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             didMigrateDefaultAutoRefresh = true
         }
         localPortMappings = try c.decodeIfPresent([LocalProxyPortMapping].self, forKey: .localPortMappings) ?? []
+        proxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .proxyEnabled) ?? true
     }
 }
 

@@ -17,7 +17,14 @@ pub struct TokenInfo {
     pub granted_scopes: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub oauth_client_key: Option<String>,
 }
+
+pub const UNIFIED_OAUTH_CLIENT_KEY: &str = "antigravity_unified";
+pub const FLEXIBLE_API_SCOPE: &str = "https://www.googleapis.com/auth/flexible-api";
+pub const UNIFIED_CLOUD_CLIENT_ID: &str =
+    "884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com";
 
 fn default_expires_in() -> i64 {
     3600
@@ -30,6 +37,23 @@ impl TokenInfo {
     pub fn is_expired_or_expiring_soon(&self) -> bool {
         let now = chrono::Utc::now().timestamp();
         self.expiry_timestamp <= now + 180
+    }
+
+    pub fn is_unified_oauth(&self) -> bool {
+        if self
+            .oauth_client_key
+            .as_deref()
+            .is_some_and(|k| k.trim().eq_ignore_ascii_case(UNIFIED_OAUTH_CLIENT_KEY))
+        {
+            return true;
+        }
+        if self.granted_scopes.as_deref().is_some_and(|raw| {
+            raw.split_whitespace()
+                .any(|s| s.eq_ignore_ascii_case(FLEXIBLE_API_SCOPE))
+        }) {
+            return true;
+        }
+        false
     }
 }
 
@@ -412,6 +436,8 @@ pub struct AppSettings {
     pub low_quota_threshold_percent: i32,
     #[serde(default)]
     pub local_port_mappings: Vec<LocalProxyPortMapping>,
+    #[serde(default = "default_true")]
+    pub proxy_enabled: bool,
 }
 
 fn default_client() -> String {
@@ -460,6 +486,7 @@ impl Default for AppSettings {
             low_quota_notification_enabled: true,
             low_quota_threshold_percent: 10,
             local_port_mappings: Vec::new(),
+            proxy_enabled: true,
         }
     }
 }

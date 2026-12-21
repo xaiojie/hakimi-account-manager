@@ -328,10 +328,6 @@ export default function App() {
     try {
       const session = await api.startOAuth(target?.email ?? null);
       setOauthState((prev) => ({ ...prev, session, busy: false }));
-      const next = await api.waitOAuth(target?.id ?? null);
-      setBoot(next);
-      setOauthState({ open: false, session: null, busy: false, error: null });
-      notify(target ? `已重新授权 ${target.email}` : "已通过 Google OAuth 添加新账号");
     } catch (e) {
       setOauthState((prev) => ({ ...prev, busy: false, error: String(e) }));
     }
@@ -543,10 +539,10 @@ export default function App() {
               <div className="brand-title" data-tauri-drag-region>
                 哈基米账号管理助手
               </div>
-              {activeRoute && activeRoute.isListening && (
+              {!settings.proxyEnabled ? (
                 <div
                   className="brand-sub"
-                  style={{ color: isBoundLive ? "var(--mint)" : "var(--amber)" }}
+                  style={{ color: "var(--ink-muted)" }}
                   data-tauri-drag-region
                 >
                   <span
@@ -554,13 +550,32 @@ export default function App() {
                       width: 5,
                       height: 5,
                       borderRadius: "50%",
+                      background: "currentColor",
+                      display: "inline-block",
+                    }}
+                  />
+                  代理已关 · 直连
+                </div>
+              ) : (
+                activeRoute &&
+                activeRoute.isListening && (
+                  <div
+                    className="brand-sub"
+                    style={{ color: isBoundLive ? "var(--mint)" : "var(--amber)" }}
+                    data-tauri-drag-region
+                  >
+                    <span
+                      style={{
+                        width: 5,
+                        height: 5,
+                        borderRadius: "50%",
                       background: isBoundLive ? "var(--mint)" : "var(--amber)",
                       display: "inline-block",
                     }}
                   />
                   代理 :{activeRoute.port}
                 </div>
-              )}
+              ))}
             </div>
           </div>
 
@@ -669,6 +684,27 @@ export default function App() {
                 <ArrowDownCircle size={12.5} /> v{availableUpdate.version}
               </button>
             )}
+
+            <button
+              className={`btn capsule ${settings.proxyEnabled ? "btn-mint" : "btn-secondary"}`}
+              style={{ padding: "5px 10px", fontSize: 11 }}
+              title={
+                settings.proxyEnabled
+                  ? "全局代理已开启：点击关闭（启动 Antigravity / agy CLI 将不走代理）"
+                  : "全局代理已关闭：启动不走代理，点击开启"
+              }
+              onClick={async () => {
+                const nextEnabled = !settings.proxyEnabled;
+                await patchSettings({ proxyEnabled: nextEnabled }, true);
+                notify(
+                  nextEnabled
+                    ? "已开启全局代理"
+                    : "已关闭全局代理：后续启动 Antigravity / agy CLI 将不走代理"
+                );
+              }}
+            >
+              {settings.proxyEnabled ? "● 代理开" : "○ 代理关"}
+            </button>
 
             <button
               className="btn-icon sz-30"

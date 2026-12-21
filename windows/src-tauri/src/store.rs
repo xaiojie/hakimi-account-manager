@@ -763,8 +763,15 @@ pub fn decode_transfer_bundle(data: &[u8]) -> Result<AccountTransferBundle, Stri
                 expiry_timestamp,
                 token_type: "Bearer".to_string(),
                 id_token,
-                granted_scopes: None,
+                granted_scopes: token_obj
+                    .and_then(|t| t.get("grantedScopes").or_else(|| t.get("granted_scopes")))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
                 project_id: None,
+                oauth_client_key: token_obj
+                    .and_then(|t| t.get("oauthClientKey").or_else(|| t.get("oauth_client_key")))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
             },
             quota: None,
             quota_error: None,

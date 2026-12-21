@@ -73,13 +73,10 @@ public enum AgyQuotaService {
             let cliProfileDir = tempHome
                 .appendingPathComponent(".gemini", isDirectory: true)
                 .appendingPathComponent("antigravity-cli", isDirectory: true)
-            let tokenFile = cliProfileDir.appendingPathComponent("antigravity-oauth-token")
-
-            let payloadJSON = try AntigravityCredentialService.buildCredentialPayloadJSON(
+            let tokenFile = try AntigravityCredentialService.writeIsolatedCLIProfile(
                 for: account,
-                includeEmailHint: true
+                into: cliProfileDir
             )
-            try AntigravityCredentialService.atomicWriteSecretFile(content: payloadJSON, to: tokenFile)
 
             let usageOutput = try runAgyCommand(
                 binary: resolvedBinary,
@@ -118,6 +115,72 @@ public enum AgyQuotaService {
             }
 
             return AgyQuotaResult(quota: snapshot, renewedToken: renewedToken)
+        }.value
+    }
+
+    /// Renews a Unified OAuth token via isolated `agy usage --json` (since unified PKCE tokens
+    /// cannot be refreshed through the legacy `client_secret` OAuth endpoint).
+    public static func renewUnifiedToken(
+        for account: AntigravityAccount,
+        cliPath: String,
+        proxy: ResolvedProxy
+    ) async throws -> TokenInfo {
+        let resolvedBinary = cliPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (AntigravityLauncherService.detectCLIPath() ?? "")
+            : cliPath.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard AntigravityLauncherService.isValidCLIPath(resolvedBinary) else {
+            throw AgyQuotaError.cliNotFound
+        }
+        guard !account.token.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AgyQuotaError.authRequired("缺少 refresh_token")
+        }
+
+        return try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let tempHome = fm.temporaryDirectory
+                .appendingPathComponent("agylite-renew-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: tempHome, withIntermediateDirectories: true)
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tempHome.path)
+            defer { try? fm.removeItem(at: tempHome) }
+
+            let cliProfileDir = tempHome
+                .appendingPathComponent(".gemini", isDirectory: true)
+                .appendingPathComponent("antigravity-cli", isDirectory: true)
+            let tokenFile = try AntigravityCredentialService.writeIsolatedCLIProfile(
+                for: account,
+                into: cliProfileDir
+            )
+
+            let output = try runAgyCommand(
+                binary: resolvedBinary,
+                args: ["usage", "--json"],
+                tempHome: tempHome,
+                proxy: proxy,
+                timeoutSeconds: 25
+            )
+
+            if let renewed = readRenewedToken(from: tokenFile, stored: account.token) {
+                return renewed
+            }
+
+            let combined = (String(data: output.stderr, encoding: .utf8) ?? "")
+                + "\n"
+                + (String(data: output.stdout, encoding: .utf8) ?? "")
+            let lower = combined.lowercased()
+            if lower.contains("invalid_grant") {
+                throw AgyQuotaError.invalidGrant("统一授权令牌已失效")
+            }
+            if output.exitCode == 0 && !account.token.accessToken.isEmpty {
+                var fallback = account.token
+                let now = Int64(Date().timeIntervalSince1970)
+                if fallback.expiryTimestamp <= now {
+                    fallback.expiryTimestamp = now + 1800
+                }
+                return fallback
+            }
+            let detail = extractSafeErrorLine(stdout: output.stdout, stderr: output.stderr)
+            throw AgyQuotaError.failed("通过 agy 续期统一授权失败：\(detail)")
         }.value
     }
 
@@ -341,6 +404,12 @@ public enum AgyQuotaService {
         renewed.expiresIn = expiryTs - now
         if let idToken = json["id_token"] as? String, !idToken.isEmpty {
             renewed.idToken = idToken
+        }
+        if (json["unified"] as? Bool) == true || tokenFile.lastPathComponent == "antigravity-oauth-token-unified" {
+            renewed.oauthClientKey = TokenInfo.unifiedOAuthClientKey
+            if renewed.grantedScopes?.isEmpty ?? true {
+                renewed.grantedScopes = TokenInfo.flexibleAPIScope
+            }
         }
 
         return renewed != stored ? renewed : nil

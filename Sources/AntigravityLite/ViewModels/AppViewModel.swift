@@ -141,7 +141,10 @@ public final class AppViewModel {
 
     public var shouldPromptQuitConfirmation: Bool {
         guard !isQuittingForUpdate, settings.confirmQuitWhenProxyActive else { return false }
-        if let current = currentAccount, let stats = activeRouteStats(for: current), stats.isListening {
+        if settings.proxyEnabled,
+           let current = currentAccount,
+           let stats = activeRouteStats(for: current),
+           stats.isListening {
             if let liveStatus = runningDesktopProxyStatus, liveStatus.isRunning {
                 return true
             }
@@ -345,7 +348,11 @@ public final class AppViewModel {
 
             if workingAccount.token.isExpiredOrExpiringSoon,
                !workingAccount.token.refreshToken.isEmpty {
-                if let renewed = try? await oauthService.refreshAccessToken(for: workingAccount, proxy: proxy) {
+                if let renewed = try? await oauthService.refreshAccessToken(
+                    for: workingAccount,
+                    cliPath: settings.cliLaunchPath,
+                    proxy: proxy
+                ) {
                     workingAccount.token = renewed
                     accessToken = renewed.accessToken
                     didRefreshToken = true
@@ -363,7 +370,11 @@ public final class AppViewModel {
                 var profile = try? await oauthService.fetchUserProfile(accessToken: accessToken, proxy: proxy)
                 // If accessToken returned 401 even though local expiry timestamp looked valid, refresh once & retry
                 if profile == nil, !didRefreshToken, !workingAccount.token.refreshToken.isEmpty {
-                    if let renewed = try? await oauthService.refreshAccessToken(for: workingAccount, proxy: proxy) {
+                    if let renewed = try? await oauthService.refreshAccessToken(
+                        for: workingAccount,
+                        cliPath: settings.cliLaunchPath,
+                        proxy: proxy
+                    ) {
                         workingAccount.token = renewed
                         accessToken = renewed.accessToken
                         if let idx = accounts.firstIndex(where: { $0.id == workingAccount.id }) {
@@ -448,9 +459,9 @@ public final class AppViewModel {
 
     public func prewarmActiveTunnelIfNeeded() {
         let targetAccount = currentAccount
-        let hasMihomo = mihomoStatus.isInstalled
+        let shouldPrewarmProxy = settings.proxyEnabled && mihomoStatus.isInstalled
         Task {
-            if hasMihomo {
+            if shouldPrewarmProxy {
                 _ = try? await resolveLiveProxy(for: targetAccount)
                 self.liveTunnelVersion &+= 1
             }
@@ -459,8 +470,36 @@ public final class AppViewModel {
         }
     }
 
+    public func setProxyEnabled(_ enabled: Bool) {
+        guard settings.proxyEnabled != enabled else { return }
+        settings.proxyEnabled = enabled
+        persist()
+
+        if !enabled {
+            for stats in LocalProxyRouter.shared.allStats() where !stats.routeKey.hasPrefix("portmap:") {
+                LocalProxyRouter.shared.stopRoute(routeKey: stats.routeKey)
+            }
+            globalExitInfo = nil
+            exitInfoByAccountId.removeAll()
+            failoverSuggestion = nil
+            liveTunnelVersion &+= 1
+            showToast("已关闭全局代理：后续启动 Antigravity / agy CLI 将不走代理")
+        } else {
+            liveTunnelVersion &+= 1
+            if mihomoStatus.isInstalled {
+                let targetAccount = currentAccount
+                Task {
+                    _ = try? await resolveLiveProxy(for: targetAccount)
+                    self.liveTunnelVersion &+= 1
+                }
+            }
+            showToast("已开启全局代理")
+        }
+    }
+
     public func activeRouteStats(for account: AntigravityAccount) -> ProxyRouteStats? {
         _ = liveTunnelVersion
+        guard settings.proxyEnabled else { return nil }
         if let stats = LocalProxyRouter.shared.stats(for: ProxyResolver.routeKey(for: account)) {
             return stats
         }
@@ -1225,7 +1264,7 @@ public final class AppViewModel {
         )
     }
 
-    // MARK: - OAuth Add & In-Place Re-authorization
+    // MARK: - OAuth Add & In-Place Re-authorization (Official agy Unified OAuth)
 
     public func beginOAuth(reauthorizeAccount: AntigravityAccount? = nil) {
         oauthTargetAccount = reauthorizeAccount
@@ -1234,17 +1273,18 @@ public final class AppViewModel {
         oauthBusy = true
         showOAuthSheet = true
 
+        let cliPath = settings.cliLaunchPath
         Task {
             do {
-                let session = try await oauthService.startSession(expectedEmail: reauthorizeAccount?.email)
+                let proxy = (try? await resolveLiveProxy(for: reauthorizeAccount)) ?? .followSystem
+                let session = try await oauthService.startUnifiedCLISession(
+                    cliPath: cliPath,
+                    expectedEmail: reauthorizeAccount?.email,
+                    proxy: proxy
+                )
                 self.oauthSession = session
                 self.oauthBusy = false
-
-                let proxy = (try? await resolveLiveProxy(for: reauthorizeAccount)) ?? .followSystem
                 NSWorkspace.shared.open(session.authURL)
-
-                let result = try await oauthService.waitForCallback(session: session, proxy: proxy)
-                handleOAuthSuccess(result)
             } catch OAuthError.cancelled {
                 // Cancelled by user
             } catch {
@@ -1267,6 +1307,11 @@ public final class AppViewModel {
             } catch {
                 self.oauthBusy = false
                 self.oauthError = error.localizedDescription
+                // For unified CLI mode, once stdin is submitted the child process exits;
+                // clear stale session so user can click "重新生成链接" cleanly if code was invalid.
+                if session.mode == .unifiedCLI {
+                    self.oauthSession = nil
+                }
             }
         }
     }
@@ -1360,7 +1405,11 @@ public final class AppViewModel {
         var workingAccount = account
         if workingAccount.token.isExpiredOrExpiringSoon {
             do {
-                let renewed = try await oauthService.refreshAccessToken(for: workingAccount, proxy: proxy)
+                let renewed = try await oauthService.refreshAccessToken(
+                    for: workingAccount,
+                    cliPath: settings.cliLaunchPath,
+                    proxy: proxy
+                )
                 workingAccount.token = renewed
                 if let idx = accounts.firstIndex(where: { $0.id == workingAccount.id }) {
                     accounts[idx].token = renewed
@@ -1415,7 +1464,9 @@ public final class AppViewModel {
             liveTunnelVersion &+= 1
 
             let portHint: String
-            if launchAfterSwitch, case .proxyURL(let u) = proxy,
+            if launchAfterSwitch && !settings.proxyEnabled {
+                portHint = " · 未启用代理"
+            } else if launchAfterSwitch, case .proxyURL(let u) = proxy,
                let p = URLComponents(string: u)?.port {
                 portHint = " · 代理 127.0.0.1:\(p)"
             } else {
@@ -1554,10 +1605,22 @@ public final class AppViewModel {
 
     public func updateSettings(_ newSettings: AppSettings) {
         let wasNotifyEnabled = settings.lowQuotaNotificationEnabled
+        let wasProxyEnabled = settings.proxyEnabled
         settings = newSettings
         persist()
         refreshMihomoStatus()
         scheduleAutoRefreshIfNeeded()
+        if wasProxyEnabled && !settings.proxyEnabled {
+            for stats in LocalProxyRouter.shared.allStats() where !stats.routeKey.hasPrefix("portmap:") {
+                LocalProxyRouter.shared.stopRoute(routeKey: stats.routeKey)
+            }
+            globalExitInfo = nil
+            exitInfoByAccountId.removeAll()
+            failoverSuggestion = nil
+            liveTunnelVersion &+= 1
+        } else if !wasProxyEnabled && settings.proxyEnabled {
+            prewarmActiveTunnelIfNeeded()
+        }
         if !wasNotifyEnabled && settings.lowQuotaNotificationEnabled {
             SystemNotificationService.requestAuthorizationIfNeeded()
         }

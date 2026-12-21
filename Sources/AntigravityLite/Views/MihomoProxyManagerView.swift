@@ -41,6 +41,9 @@ struct MihomoProxyManagerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 pageHeader
+                if !viewModel.settings.proxyEnabled {
+                    proxyDisabledBanner
+                }
                 kernelCard
                 globalDefaultBanner
                 localPortMappingsCard
@@ -87,6 +90,32 @@ struct MihomoProxyManagerView: View {
             Spacer()
 
             HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(viewModel.settings.proxyEnabled ? "全局代理：开" : "全局代理：关")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(viewModel.settings.proxyEnabled ? StudioTheme.mint : StudioTheme.inkSecondary)
+                    Toggle("", isOn: Binding(
+                        get: { viewModel.settings.proxyEnabled },
+                        set: { viewModel.setProxyEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    viewModel.settings.proxyEnabled ? StudioTheme.mint.opacity(0.12) : StudioTheme.surfaceWell,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().stroke(
+                        viewModel.settings.proxyEnabled ? StudioTheme.mint.opacity(0.35) : StudioTheme.hairlineStrong,
+                        lineWidth: 1
+                    )
+                )
+                .help("关闭后，启动 Antigravity / agy CLI 与刷新额度均不走代理")
+
                 if let exitInfo = viewModel.globalExitInfo {
                     Text(exitInfo.compactBadge)
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
@@ -126,6 +155,33 @@ struct MihomoProxyManagerView: View {
         .padding(.vertical, 10)
         .background(StudioTheme.cardSurface(opacity: cardAlpha), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(StudioTheme.hairline))
+    }
+
+    private var proxyDisabledBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "network.slash")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(StudioTheme.amber)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("全局代理已关闭")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(StudioTheme.inkPrimary)
+                Text("当前启动 Antigravity 桌面端 / agy CLI 及配额刷新均不会注入代理（使用本机系统网络或直连）；下方独立固定端口映射不受影响。")
+                    .font(.caption)
+                    .foregroundStyle(StudioTheme.inkSecondary)
+            }
+            Spacer()
+            StudioSecondaryButton(title: "重新开启代理", compact: true) {
+                viewModel.setProxyEnabled(true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(StudioTheme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(StudioTheme.amber.opacity(0.38), lineWidth: 1)
+        )
     }
 
     // MARK: - Mihomo Kernel Card

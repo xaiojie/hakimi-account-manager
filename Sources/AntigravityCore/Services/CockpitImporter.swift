@@ -169,6 +169,7 @@ private struct CockpitTokenPayload: Decodable {
     let id_token: String?
     let granted_scopes: String?
     let project_id: String?
+    let oauth_client_key: String?
 }
 
 private struct CockpitSummaryWindow: Decodable {
@@ -226,7 +227,8 @@ private struct CockpitAccountPayload: Decodable {
             tokenType: token.token_type ?? "Bearer",
             idToken: token.id_token,
             grantedScopes: token.granted_scopes,
-            projectId: token.project_id
+            projectId: token.project_id,
+            oauthClientKey: token.oauth_client_key
         )
 
         var snapshot: QuotaSnapshot?

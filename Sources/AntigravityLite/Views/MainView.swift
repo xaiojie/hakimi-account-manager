@@ -185,7 +185,16 @@ struct MainView: View {
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(StudioTheme.inkPrimary)
                             .lineLimit(1)
-                        if let current = viewModel.currentAccount,
+                        if !viewModel.settings.proxyEnabled {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(StudioTheme.inkMuted)
+                                    .frame(width: 5, height: 5)
+                                Text("代理已关 · 直连")
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(StudioTheme.inkMuted)
+                            }
+                        } else if let current = viewModel.currentAccount,
                            let stats = viewModel.activeRouteStats(for: current) {
                             let isBoundLive = viewModel.runningDesktopProxyStatus?.activePort == stats.port
                             HStack(spacing: 4) {
@@ -372,6 +381,40 @@ struct MainView: View {
                     .buttonStyle(.plain)
                     .help("发现新版本 \(update.tagName)，点击查看并一键更新")
                 }
+
+                // Global Proxy Master Switch Pill
+                Button {
+                    viewModel.setProxyEnabled(!viewModel.settings.proxyEnabled)
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(viewModel.settings.proxyEnabled ? StudioTheme.mint : StudioTheme.inkMuted)
+                            .frame(width: 6, height: 6)
+                        Text(viewModel.settings.proxyEnabled ? "代理开" : "代理关")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .padding(.horizontal, 9.5)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        viewModel.settings.proxyEnabled
+                            ? StudioTheme.mint.opacity(0.16)
+                            : StudioTheme.surfaceElevated.opacity(wellOpacity),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(
+                            viewModel.settings.proxyEnabled
+                                ? StudioTheme.mint.opacity(0.45)
+                                : StudioTheme.hairlineStrong,
+                            lineWidth: 1
+                        )
+                    )
+                    .foregroundStyle(viewModel.settings.proxyEnabled ? StudioTheme.mint : StudioTheme.inkSecondary)
+                }
+                .buttonStyle(.plain)
+                .help(viewModel.settings.proxyEnabled
+                    ? "全局代理已开启：点击关闭（启动 Antigravity / agy CLI 将不走代理）"
+                    : "全局代理已关闭：启动 Antigravity / agy CLI 不走代理，点击开启")
 
                 // Quick Appearance / Transparency Popover Button
                 StudioIconButton(

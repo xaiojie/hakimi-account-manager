@@ -51,7 +51,11 @@ struct MenuBarView: View {
                         .foregroundStyle(StudioTheme.inkPrimary)
                 }
 
-                if let current = viewModel.currentAccount,
+                if !viewModel.settings.proxyEnabled {
+                    Text("代理已关闭（不走代理） · 共 \(viewModel.accounts.count) 个账号")
+                        .font(.system(size: 10))
+                        .foregroundStyle(StudioTheme.inkMuted)
+                } else if let current = viewModel.currentAccount,
                    let stats = viewModel.activeRouteStats(for: current) {
                     let isBoundLive = viewModel.runningDesktopProxyStatus?.activePort == stats.port
                     HStack(spacing: 5) {
@@ -92,6 +96,33 @@ struct MenuBarView: View {
             }
 
             Spacer()
+
+            Button {
+                viewModel.setProxyEnabled(!viewModel.settings.proxyEnabled)
+            } label: {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(viewModel.settings.proxyEnabled ? StudioTheme.mint : StudioTheme.inkMuted)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(viewModel.settings.proxyEnabled ? "代理开" : "代理关")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    viewModel.settings.proxyEnabled ? StudioTheme.mint.opacity(0.15) : StudioTheme.surfaceElevated,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().stroke(
+                        viewModel.settings.proxyEnabled ? StudioTheme.mint.opacity(0.4) : StudioTheme.hairlineStrong,
+                        lineWidth: 0.9
+                    )
+                )
+                .foregroundStyle(viewModel.settings.proxyEnabled ? StudioTheme.mint : StudioTheme.inkSecondary)
+            }
+            .buttonStyle(.plain)
+            .help("一键开关全局代理（关闭后启动不走代理）")
 
             StudioIconButton(
                 systemName: "arrow.clockwise",

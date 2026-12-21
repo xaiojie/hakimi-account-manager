@@ -23,6 +23,7 @@ public enum CredentialError: LocalizedError {
 public enum AntigravityCredentialService {
     public static let keychainService = "gemini"
     public static let keychainAccount = "antigravity"
+    public static let keychainUnifiedAccount = "antigravity-unified"
     public static let goKeyringPrefix = "go-keyring-base64:"
 
     public static var geminiDirectory: URL {
@@ -33,12 +34,37 @@ public enum AntigravityCredentialService {
         geminiDirectory.appendingPathComponent("jetski-standalone-oauth-token")
     }
 
+    public static var desktopUnifiedTokenFile: URL {
+        geminiDirectory.appendingPathComponent("jetski-standalone-oauth-token-unified")
+    }
+
+    public static var desktopUnifiedSessionFile: URL {
+        geminiDirectory.appendingPathComponent("antigravity-unified-session")
+    }
+
+    public static var desktopUnifiedFileFlag: URL {
+        geminiDirectory.appendingPathComponent("jetski-standalone-oauth-token-unified-session")
+    }
+
     public static var cliDirectory: URL {
         geminiDirectory.appendingPathComponent("antigravity-cli", isDirectory: true)
     }
 
     public static var cliTokenFile: URL {
         cliDirectory.appendingPathComponent("antigravity-oauth-token")
+    }
+
+    public static var cliUnifiedTokenFile: URL {
+        cliDirectory.appendingPathComponent("antigravity-oauth-token-unified")
+    }
+
+    public static var cliUnifiedSessionFile: URL {
+        cliDirectory.appendingPathComponent("antigravity-oauth-token-unified-session")
+    }
+
+    public static var desktopCredentialUserScopeFile: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Antigravity/credential-user-scope")
     }
 
     private struct EncodableToken: Encodable {
@@ -53,6 +79,7 @@ public enum AntigravityCredentialService {
         let auth_method: String
         let id_token: String?
         let id_token_email: String?
+        let unified: Bool?
     }
 
     private static let microsecondFormatterLock = NSLock()
@@ -83,6 +110,7 @@ public enum AntigravityCredentialService {
         }
 
         let trimmedIdToken = account.token.idToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isUnified = account.token.isUnifiedOAuth
         let payload = EncodablePayload(
             token: EncodableToken(
                 access_token: access,
@@ -92,7 +120,8 @@ public enum AntigravityCredentialService {
             ),
             auth_method: "consumer",
             id_token: (trimmedIdToken?.isEmpty == false) ? trimmedIdToken : nil,
-            id_token_email: includeEmailHint ? account.email : nil
+            id_token_email: (includeEmailHint || isUnified) ? account.email : nil,
+            unified: isUnified ? true : nil
         )
 
         let encoder = JSONEncoder()
@@ -104,23 +133,77 @@ public enum AntigravityCredentialService {
         return json
     }
 
+    /// Writes an isolated CLI profile directory (for `agy usage` or unified token renewal)
+    /// using the exact legacy or unified file layout expected by `agy v1.5.28+`.
+    @discardableResult
+    public static func writeIsolatedCLIProfile(
+        for account: AntigravityAccount,
+        into cliProfileDir: URL
+    ) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: cliProfileDir, withIntermediateDirectories: true)
+        let isUnified = account.token.isUnifiedOAuth
+        let payloadJSON = try buildCredentialPayloadJSON(for: account, includeEmailHint: true)
+
+        let legacyFile = cliProfileDir.appendingPathComponent("antigravity-oauth-token")
+        let unifiedFile = cliProfileDir.appendingPathComponent("antigravity-oauth-token-unified")
+        let unifiedMarker = cliProfileDir.appendingPathComponent("antigravity-oauth-token-unified-session")
+
+        if isUnified {
+            try atomicWriteSecretFile(content: payloadJSON, to: unifiedFile)
+            try atomicWriteSecretFile(content: "", to: unifiedMarker)
+            try? fm.removeItem(at: legacyFile)
+            return unifiedFile
+        } else {
+            try atomicWriteSecretFile(content: payloadJSON, to: legacyFile)
+            try? fm.removeItem(at: unifiedFile)
+            try? fm.removeItem(at: unifiedMarker)
+            return legacyFile
+        }
+    }
+
     /// Perform credential switch for either Antigravity Desktop or Antigravity CLI (`agy`).
+    /// Supports both legacy personal OAuth and Antigravity Unified OAuth (`flexible-api`).
     public static func writeCredentials(for account: AntigravityAccount, target: LaunchClient) throws {
-        // Strictly match Cockpit Tools: NO extra `id_token_email` field in real system/desktop/cli files!
+        let isUnified = account.token.isUnifiedOAuth
         let payloadJSON = try buildCredentialPayloadJSON(for: account, includeEmailHint: false)
+        let fm = FileManager.default
 
         // 1. Stop any running Antigravity hub daemons so they reload fresh credentials cleanly.
         let stoppedHubs = stopAntigravityHubs()
 
-        // 2. Write macOS Keychain (strictly WITHOUT -A or -T so macOS never prompts for password).
-        try writeMacOSKeychain(payloadJSON: payloadJSON)
+        // Clear stale desktop credential-user-scope cache so Desktop never sticks to an older user slot.
+        if fm.fileExists(atPath: desktopCredentialUserScopeFile.path) {
+            try? fm.removeItem(at: desktopCredentialUserScopeFile)
+        }
 
-        // 3. Write Desktop standalone token file.
-        try atomicWriteSecretFile(content: payloadJSON, to: desktopTokenFile)
+        if isUnified {
+            // 2. Write macOS Keychain unified slot (strictly WITHOUT -A or -T so macOS never prompts).
+            try writeMacOSKeychain(payloadJSON: payloadJSON, accountName: keychainUnifiedAccount)
 
-        // 4. Write CLI token file: always for `.cli`; for `.desktop`, write if `~/.gemini/antigravity-cli` already exists.
-        if target == .cli || FileManager.default.fileExists(atPath: cliDirectory.path) {
-            try atomicWriteSecretFile(content: payloadJSON, to: cliTokenFile)
+            // 3. Write Desktop unified fallback file + unified session marker.
+            try atomicWriteSecretFile(content: payloadJSON, to: desktopUnifiedTokenFile)
+            try atomicWriteSecretFile(content: "", to: desktopUnifiedSessionFile)
+
+            // 4. Write CLI unified token file + unified session marker.
+            if target == .cli || fm.fileExists(atPath: cliDirectory.path) {
+                try atomicWriteSecretFile(content: payloadJSON, to: cliUnifiedTokenFile)
+                try atomicWriteSecretFile(content: "", to: cliUnifiedSessionFile)
+            }
+        } else {
+            // 2. Write macOS Keychain legacy personal slot (strictly WITHOUT -A or -T).
+            try writeMacOSKeychain(payloadJSON: payloadJSON, accountName: keychainAccount)
+
+            // 3. Write Desktop standalone token file & remove unified session markers.
+            try atomicWriteSecretFile(content: payloadJSON, to: desktopTokenFile)
+            try? fm.removeItem(at: desktopUnifiedSessionFile)
+            try? fm.removeItem(at: desktopUnifiedFileFlag)
+
+            // 4. Write CLI token file & remove CLI unified session marker.
+            if target == .cli || fm.fileExists(atPath: cliDirectory.path) {
+                try atomicWriteSecretFile(content: payloadJSON, to: cliTokenFile)
+                try? fm.removeItem(at: cliUnifiedSessionFile)
+            }
         }
 
         // 5. Restart previously stopped Antigravity hubs if any were running.
@@ -132,13 +215,20 @@ public enum AntigravityCredentialService {
     /// Detect the currently active email from local token files (NEVER calls `security find-generic-password -w`,
     /// which blocks on macOS Keychain ACL prompts when the item was created by another app).
     public static func detectCurrentActiveEmail() -> String? {
-        if let data = try? Data(contentsOf: desktopTokenFile),
-           let email = extractEmailFromCredentialJSON(data) {
-            return email
-        }
-        if let data = try? Data(contentsOf: cliTokenFile),
-           let email = extractEmailFromCredentialJSON(data) {
-            return email
+        let fm = FileManager.default
+        let isUnifiedActive = fm.fileExists(atPath: desktopUnifiedSessionFile.path)
+            || fm.fileExists(atPath: desktopUnifiedFileFlag.path)
+            || fm.fileExists(atPath: cliUnifiedSessionFile.path)
+
+        let candidates: [URL] = isUnifiedActive
+            ? [desktopUnifiedTokenFile, cliUnifiedTokenFile, desktopTokenFile, cliTokenFile]
+            : [desktopTokenFile, cliTokenFile, desktopUnifiedTokenFile, cliUnifiedTokenFile]
+
+        for file in candidates {
+            if let data = try? Data(contentsOf: file),
+               let email = extractEmailFromCredentialJSON(data) {
+                return email
+            }
         }
         return nil
     }
@@ -175,7 +265,7 @@ public enum AntigravityCredentialService {
 
     // MARK: - Keychain & Atomic File Helpers
 
-    private static func writeMacOSKeychain(payloadJSON: String) throws {
+    private static func writeMacOSKeychain(payloadJSON: String, accountName: String = keychainAccount) throws {
         let encoded = Data(payloadJSON.utf8).base64EncodedString()
         let value = goKeyringPrefix + encoded
 
@@ -186,7 +276,7 @@ public enum AntigravityCredentialService {
                 "add-generic-password",
                 "-U",
                 "-s", keychainService,
-                "-a", keychainAccount,
+                "-a", accountName,
                 "-w", value
             ],
             timeoutSeconds: 15.0

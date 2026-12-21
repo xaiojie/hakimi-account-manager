@@ -302,12 +302,15 @@ pub async fn save_settings(
     app_state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<BootstrapPayload, String> {
-    let prev_autostart = {
+    let (prev_autostart, prev_proxy_enabled) = {
         let g = app_state.0.lock().map_err(|_| "状态锁异常".to_string())?;
-        g.settings.launch_at_login
+        (g.settings.launch_at_login, g.settings.proxy_enabled)
     };
     if settings.launch_at_login != prev_autostart {
         let _ = store::set_launch_at_login(settings.launch_at_login)?;
+    }
+    if prev_proxy_enabled && !settings.proxy_enabled {
+        proxy_router::shutdown_all();
     }
 
     let mut guard = app_state.0.lock().map_err(|_| "状态锁异常".to_string())?;
@@ -383,8 +386,16 @@ pub async fn apply_batch_proxy(
 // MARK: - OAuth Commands
 
 #[tauri::command]
-pub async fn start_oauth(expected_email: Option<String>) -> Result<OAuthSessionInfo, String> {
-    let session = oauth::start_oauth_session(expected_email).await?;
+pub async fn start_oauth(
+    app_state: State<'_, AppState>,
+    expected_email: Option<String>,
+) -> Result<OAuthSessionInfo, String> {
+    let cli_path = {
+        let g = app_state.0.lock().map_err(|_| "状态锁异常".to_string())?;
+        g.settings.cli_launch_path.clone()
+    };
+    let proxy = resolve_current_or_global_proxy(&app_state).await;
+    let session = oauth::start_unified_cli_oauth(&cli_path, expected_email, &proxy).await?;
     let _ = store::open_external_url(&session.auth_url);
     Ok(session)
 }
@@ -405,8 +416,7 @@ pub async fn complete_manual_oauth(
     callback_input: String,
     reauthorize_account_id: Option<String>,
 ) -> Result<BootstrapPayload, String> {
-    let proxy = resolve_current_or_global_proxy(&app_state).await;
-    let res = oauth::complete_manual_oauth(&callback_input, &proxy).await?;
+    let res = oauth::complete_unified_cli_oauth(&callback_input).await?;
     upsert_oauth_account(&app_state, res, reauthorize_account_id)
 }
 
@@ -512,7 +522,11 @@ pub async fn switch_and_launch(
     };
 
     if account.token.is_expired_or_expiring_soon() {
-        let renewed = oauth::refresh_access_token(&account.token, &proxy).await?;
+        let renewed = if account.token.is_unified_oauth() {
+            quota::renew_unified_token(&account, &settings.cli_launch_path, &proxy).await?
+        } else {
+            oauth::refresh_access_token(&account.token, &proxy).await?
+        };
         account.token = renewed.clone();
         if let Ok(mut guard) = app_state.0.lock() {
             if let Some(slot) = guard.accounts.iter_mut().find(|a| a.id == account.id) {

@@ -7,6 +7,7 @@ export interface TokenInfo {
   idToken?: string | null;
   grantedScopes?: string | null;
   projectId?: string | null;
+  oauthClientKey?: string | null;
 }
 
 export interface QuotaBucket {
@@ -142,6 +143,7 @@ export interface AppSettings {
   lowQuotaNotificationEnabled: boolean;
   lowQuotaThresholdPercent: number;
   localPortMappings: LocalProxyPortMapping[];
+  proxyEnabled: boolean;
 }
 
 export interface PersistedState {

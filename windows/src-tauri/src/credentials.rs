@@ -14,12 +14,28 @@ pub fn desktop_token_file() -> PathBuf {
     gemini_dir().join("jetski-standalone-oauth-token")
 }
 
+pub fn desktop_unified_token_file() -> PathBuf {
+    gemini_dir().join("jetski-standalone-oauth-token-unified")
+}
+
+pub fn desktop_unified_session_file() -> PathBuf {
+    gemini_dir().join("antigravity-unified-session")
+}
+
 pub fn cli_dir() -> PathBuf {
     gemini_dir().join("antigravity-cli")
 }
 
 pub fn cli_token_file() -> PathBuf {
     cli_dir().join("antigravity-oauth-token")
+}
+
+pub fn cli_unified_token_file() -> PathBuf {
+    cli_dir().join("antigravity-oauth-token-unified")
+}
+
+pub fn cli_unified_session_file() -> PathBuf {
+    cli_dir().join("antigravity-oauth-token-unified-session")
 }
 
 #[derive(Serialize)]
@@ -38,6 +54,8 @@ struct EncodablePayload<'a> {
     id_token: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     id_token_email: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unified: Option<bool>,
 }
 
 /// Builds byte-compatible Antigravity credential JSON.
@@ -56,6 +74,7 @@ pub fn build_credential_payload_json(
         .unwrap_or_else(chrono::Utc::now);
     let expiry = dt.format("%Y-%m-%dT%H:%M:%S.000000Z").to_string();
 
+    let is_unified = account.token.is_unified_oauth();
     let payload = EncodablePayload {
         token: EncodableToken {
             access_token: access,
@@ -70,35 +89,72 @@ pub fn build_credential_payload_json(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty()),
-        id_token_email: if include_email_hint {
+        id_token_email: if include_email_hint || is_unified {
             Some(account.email.as_str())
         } else {
             None
         },
+        unified: if is_unified { Some(true) } else { None },
     };
 
     serde_json::to_string(&payload).map_err(|e| format!("序列化凭据 JSON 失败: {e}"))
 }
 
+pub fn write_isolated_cli_profile(
+    profile_dir: &Path,
+    account: &AntigravityAccount,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(profile_dir).map_err(|e| format!("创建临时凭据目录失败: {e}"))?;
+    let payload_json = build_credential_payload_json(account, true)?;
+    let is_unified = account.token.is_unified_oauth();
+    let legacy_path = profile_dir.join("antigravity-oauth-token");
+    let unified_path = profile_dir.join("antigravity-oauth-token-unified");
+    let marker_path = profile_dir.join("antigravity-oauth-token-unified-session");
+
+    if is_unified {
+        atomic_write(&unified_path, payload_json.as_bytes())?;
+        atomic_write(&marker_path, b"")?;
+        let _ = fs::remove_file(&legacy_path);
+        Ok(unified_path)
+    } else {
+        atomic_write(&legacy_path, payload_json.as_bytes())?;
+        let _ = fs::remove_file(&unified_path);
+        let _ = fs::remove_file(&marker_path);
+        Ok(legacy_path)
+    }
+}
+
 pub fn write_credentials(account: &AntigravityAccount, target: &str) -> Result<(), String> {
     let payload_json = build_credential_payload_json(account, false)?;
+    let is_unified = account.token.is_unified_oauth();
 
-    // 1. Write Windows Credential Manager (`gemini:antigravity`) on Windows
-    write_system_credential(&payload_json)?;
-
-    // 2. Write Desktop standalone fallback file (`~/.gemini/jetski-standalone-oauth-token`)
-    atomic_write(&desktop_token_file(), payload_json.as_bytes())?;
-
-    // 3. Write CLI token file (`~/.gemini/antigravity-cli/antigravity-oauth-token`)
-    if target == "cli" || cli_dir().exists() {
-        atomic_write(&cli_token_file(), payload_json.as_bytes())?;
+    if is_unified {
+        write_system_credential(&payload_json, "gemini:antigravity-unified", "antigravity-unified")?;
+        atomic_write(&desktop_unified_token_file(), payload_json.as_bytes())?;
+        atomic_write(&desktop_unified_session_file(), b"")?;
+        if target == "cli" || cli_dir().exists() {
+            atomic_write(&cli_unified_token_file(), payload_json.as_bytes())?;
+            atomic_write(&cli_unified_session_file(), b"")?;
+        }
+    } else {
+        write_system_credential(&payload_json, "gemini:antigravity", "antigravity")?;
+        atomic_write(&desktop_token_file(), payload_json.as_bytes())?;
+        let _ = fs::remove_file(desktop_unified_session_file());
+        if target == "cli" || cli_dir().exists() {
+            atomic_write(&cli_token_file(), payload_json.as_bytes())?;
+            let _ = fs::remove_file(cli_unified_session_file());
+        }
     }
 
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn write_system_credential(payload_json: &str) -> Result<(), String> {
+fn write_system_credential(
+    payload_json: &str,
+    target_name_str: &str,
+    user_name_str: &str,
+) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
@@ -133,11 +189,11 @@ fn write_system_credential(payload_json: &str) -> Result<(), String> {
     const CRED_TYPE_GENERIC: u32 = 1;
     const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
 
-    let target_wide: Vec<u16> = OsStr::new("gemini:antigravity")
+    let target_wide: Vec<u16> = OsStr::new(target_name_str)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let user_wide: Vec<u16> = OsStr::new("antigravity")
+    let user_wide: Vec<u16> = OsStr::new(user_name_str)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
@@ -178,7 +234,11 @@ fn write_system_credential(payload_json: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn write_system_credential(_payload_json: &str) -> Result<(), String> {
+fn write_system_credential(
+    _payload_json: &str,
+    _target_name_str: &str,
+    _user_name_str: &str,
+) -> Result<(), String> {
     Ok(())
 }
 
@@ -196,7 +256,23 @@ fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn detect_current_active_email() -> Option<String> {
-    for path in [desktop_token_file(), cli_token_file()] {
+    let unified = desktop_unified_session_file().exists() || cli_unified_session_file().exists();
+    let candidates = if unified {
+        [
+            desktop_unified_token_file(),
+            cli_unified_token_file(),
+            desktop_token_file(),
+            cli_token_file(),
+        ]
+    } else {
+        [
+            desktop_token_file(),
+            cli_token_file(),
+            desktop_unified_token_file(),
+            cli_unified_token_file(),
+        ]
+    };
+    for path in candidates {
         if let Ok(content) = fs::read_to_string(path) {
             if let Some(email) = extract_email_from_credential_json(&content) {
                 return Some(email);

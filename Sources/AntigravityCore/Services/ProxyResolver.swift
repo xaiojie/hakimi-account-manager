@@ -20,6 +20,9 @@ public enum ProxyResolver {
 
     /// Synchronous resolution (for non-Mihomo modes or unit tests).
     public static func resolve(account: AntigravityAccount, settings: AppSettings) -> ResolvedProxy {
+        guard settings.proxyEnabled else {
+            return .followSystem
+        }
         switch account.proxyConfig.mode {
         case .direct:
             return .direct
@@ -62,6 +65,9 @@ public enum ProxyResolver {
         settings: AppSettings,
         mihomoBinaryPath: String?
     ) async throws -> ResolvedProxy {
+        guard settings.proxyEnabled else {
+            return .followSystem
+        }
         let key = routeKey(for: account)
         switch account.proxyConfig.mode {
         case .direct:
@@ -122,6 +128,9 @@ public enum ProxyResolver {
         mihomoBinaryPath: String?,
         routeKey: String = globalRouteKey
     ) async throws -> ResolvedProxy {
+        guard settings.proxyEnabled else {
+            return .followSystem
+        }
         if let sourceId = settings.globalMihomoSourceId,
            let nodeName = settings.globalMihomoNodeName,
            let source = settings.mihomoSources.first(where: { $0.id == sourceId }) {
@@ -151,6 +160,9 @@ public enum ProxyResolver {
     }
 
     public static func displayBadge(for account: AntigravityAccount, settings: AppSettings) -> String {
+        guard settings.proxyEnabled else {
+            return "代理已关闭（不走代理）"
+        }
         switch account.proxyConfig.mode {
         case .direct:
             return "直连"

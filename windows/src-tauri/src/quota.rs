@@ -81,7 +81,7 @@ pub async fn fetch_quota(
     let mut working = account.clone();
     let mut renewed: Option<TokenInfo> = None;
 
-    if working.token.is_expired_or_expiring_soon() {
+    if working.token.is_expired_or_expiring_soon() && !working.token.is_unified_oauth() {
         let fresh = oauth::refresh_access_token(&working.token, proxy).await?;
         working.token = fresh.clone();
         renewed = Some(fresh);
@@ -94,19 +94,16 @@ pub async fn fetch_quota(
             .ok_or_else(|| "未检测到 agy CLI，请在设置中配置 agy.exe 路径后刷新配额".to_string())?
     };
 
-    let payload_json = credentials::build_credential_payload_json(&working, true)?;
+    let working_clone = working.clone();
     let proxy_clone = proxy.clone();
     let existing_tier = working.effective_tier();
 
-    let (usage_stdout, credits_opt) =
-        tokio::task::spawn_blocking(move || -> Result<(String, Option<i32>), String> {
+    let (usage_stdout, credits_opt, cli_renewed) =
+        tokio::task::spawn_blocking(move || -> Result<(String, Option<i32>, Option<TokenInfo>), String> {
             let temp_root =
                 std::env::temp_dir().join(format!("hakimi-quota-{}", uuid::Uuid::new_v4()));
             let profile_dir = temp_root.join(".gemini").join("antigravity-cli");
-            fs::create_dir_all(&profile_dir).map_err(|e| format!("创建临时配额目录失败: {e}"))?;
-            let token_path = profile_dir.join("antigravity-oauth-token");
-            fs::write(&token_path, payload_json.as_bytes())
-                .map_err(|e| format!("写入临时凭据失败: {e}"))?;
+            let token_path = credentials::write_isolated_cli_profile(&profile_dir, &working_clone)?;
 
             let usage_res = run_isolated_agy(&effective_cli, &["usage", "--json"], &temp_root, &proxy_clone);
             let credits_res = run_isolated_agy(
@@ -115,6 +112,16 @@ pub async fn fetch_quota(
                 &temp_root,
                 &proxy_clone,
             );
+            let renewed_from_file = fs::read_to_string(&token_path)
+                .ok()
+                .and_then(|raw| {
+                    let is_uni = token_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n == "antigravity-oauth-token-unified");
+                    oauth::parse_cli_token_file(&raw, is_uni).ok().map(|(t, _)| t)
+                })
+                .filter(|t| !t.access_token.is_empty() && *t != working_clone.token);
             let _ = fs::remove_dir_all(&temp_root);
 
             let (ok, stdout, stderr) = usage_res?;
@@ -127,7 +134,7 @@ pub async fn fetch_quota(
             let credits = credits_res
                 .ok()
                 .and_then(|(c_ok, c_out, _)| if c_ok { parse_agy_credits_json(&c_out) } else { None });
-            Ok((stdout, credits))
+            Ok((stdout, credits, renewed_from_file))
         })
         .await
         .map_err(|e| format!("配额任务异常: {e}"))??;
@@ -141,8 +148,25 @@ pub async fn fetch_quota(
     }
     Ok(QuotaFetchOutcome {
         quota: snapshot,
-        renewed_token: renewed,
+        renewed_token: cli_renewed.or(renewed),
     })
+}
+
+pub async fn renew_unified_token(
+    account: &AntigravityAccount,
+    cli_path: &str,
+    proxy: &ResolvedProxy,
+) -> Result<TokenInfo, String> {
+    let outcome = fetch_quota(account, cli_path, proxy).await?;
+    if let Some(t) = outcome.renewed_token {
+        return Ok(t);
+    }
+    let mut fallback = account.token.clone();
+    let now = chrono::Utc::now().timestamp();
+    if fallback.expiry_timestamp <= now {
+        fallback.expiry_timestamp = now + 1800;
+    }
+    Ok(fallback)
 }
 
 pub fn parse_agy_credits_json(raw: &str) -> Option<i32> {

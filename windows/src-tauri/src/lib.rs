@@ -446,6 +446,7 @@ proxy-groups:
             id_token: None,
             granted_scopes: None,
             project_id: None,
+            oauth_client_key: None,
         };
         let q = |pct: i32| QuotaSnapshot {
             groups: vec![QuotaGroup {
@@ -673,6 +674,7 @@ proxy-groups:
                 id_token: None,
                 granted_scopes: None,
                 project_id: None,
+                oauth_client_key: None,
             },
             quota: None,
             quota_error: None,

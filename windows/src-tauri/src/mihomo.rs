@@ -986,6 +986,9 @@ pub async fn resolve_live_proxy(
     settings: &AppSettings,
     binary_path: Option<&str>,
 ) -> Result<ResolvedProxy, String> {
+    if !settings.proxy_enabled {
+        return Ok(ResolvedProxy::FollowSystem);
+    }
     let (route_key, cfg): (String, AccountProxyConfig) = match account {
         Some(acc) => (format!("account:{}", acc.id), acc.proxy_config.clone()),
         None => ("global".to_string(), AccountProxyConfig::default()),

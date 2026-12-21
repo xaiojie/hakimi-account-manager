@@ -13,6 +13,7 @@ struct SettingsSheet: View {
     @State private var defaultClient: LaunchClient = .desktop
     @State private var defaultTerminal: TerminalApp = .terminal
     @State private var globalProxyURL: String = ""
+    @State private var proxyEnabled: Bool = true
     @State private var autoRefreshMinutes: Int = 0
     @State private var silentStartInMenuBar: Bool = false
     @State private var confirmQuitWhenProxyActive: Bool = true
@@ -259,6 +260,22 @@ struct SettingsSheet: View {
                     // Section 4: Network & Refresh
                     settingsCard(title: "网络与自动刷新") {
                         VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("启用全局代理")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(StudioTheme.inkPrimary)
+                                    Text("关闭后，启动 Antigravity / agy CLI 及刷新额度均不走代理（不注入代理参数与环境变量）")
+                                        .font(.caption2)
+                                        .foregroundStyle(StudioTheme.inkMuted)
+                                }
+                                Spacer()
+                                Toggle("", isOn: $proxyEnabled)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                            }
+                            Divider().overlay(StudioTheme.hairline)
                             labeledRow("备用全局代理 URL") {
                                 StudioTextInput(placeholder: "未选 Mihomo 全局节点时生效，如 http://127.0.0.1:7890", text: $globalProxyURL, monospaced: true)
                             }
@@ -405,6 +422,7 @@ struct SettingsSheet: View {
             defaultClient = viewModel.settings.defaultClient
             defaultTerminal = viewModel.settings.defaultTerminal
             globalProxyURL = viewModel.settings.globalProxyURL
+            proxyEnabled = viewModel.settings.proxyEnabled
             autoRefreshMinutes = viewModel.settings.autoRefreshMinutes
             silentStartInMenuBar = viewModel.settings.silentStartInMenuBar
             confirmQuitWhenProxyActive = viewModel.settings.confirmQuitWhenProxyActive
@@ -475,6 +493,7 @@ struct SettingsSheet: View {
         updated.defaultClient = defaultClient
         updated.defaultTerminal = defaultTerminal
         updated.globalProxyURL = trimmedProxy.isEmpty ? "" : (ProxyResolver.normalizeProxyURL(trimmedProxy) ?? trimmedProxy)
+        updated.proxyEnabled = proxyEnabled
         updated.autoRefreshMinutes = autoRefreshMinutes
         updated.silentStartInMenuBar = silentStartInMenuBar
         updated.confirmQuitWhenProxyActive = confirmQuitWhenProxyActive
