@@ -91,6 +91,8 @@ public enum AppUpdateError: LocalizedError {
 
 public enum AppUpdateService {
     public static let githubRepoSlug = "xaiojie/hakimi-account-manager"
+    public static let latestManifestURL = "https://github.com/\(githubRepoSlug)/releases/latest/download/release-manifest.json"
+    public static let latestReleaseWebURL = "https://github.com/\(githubRepoSlug)/releases/latest"
     public static let latestReleaseAPI = "https://api.github.com/repos/\(githubRepoSlug)/releases/latest"
     public static let releasesPageURL = "https://github.com/\(githubRepoSlug)/releases"
     public static let expectedBundleIdentifier = "com.jay.antigravity-lite"
@@ -128,30 +130,154 @@ public enum AppUpdateService {
         return .orderedSame
     }
 
-    // MARK: - Check for Updates via GitHub Releases API
+    // MARK: - Check for Updates (Zero-Rate-Limit CDN Manifest -> Web Redirect + SHA256SUMS -> API Fallback)
 
     public static func checkForUpdates(
         proxy: ResolvedProxy,
         currentVersion: String = currentAppVersion()
     ) async throws -> UpdateCheckResult {
-        guard let url = URL(string: latestReleaseAPI) else {
-            throw AppUpdateError.networkFailed("无效的 Release API 地址")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("HakimiAccountManager/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        var lastError: Error?
 
-        let (data, httpResp) = try await fetchDataWithFallback(request, proxy: proxy, timeout: 15)
-        guard (200...299).contains(httpResp.statusCode) else {
-            throw AppUpdateError.networkFailed("GitHub API 返回 HTTP \(httpResp.statusCode)")
+        // 1. Primary: Rate-limit-free release-manifest.json hosted on GitHub Release CDN
+        if let manifestURL = URL(string: latestManifestURL) {
+            var req = URLRequest(url: manifestURL)
+            req.httpMethod = "GET"
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("HakimiAccountManager/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, httpResp) = try await fetchDataWithFallback(req, proxy: proxy, timeout: 15)
+                if (200...299).contains(httpResp.statusCode) {
+                    let release = try parseGitHubReleaseJSON(data)
+                    return buildCheckResult(currentVersion: currentVersion, release: release)
+                }
+            } catch {
+                lastError = error
+            }
         }
 
-        let release = try parseGitHubReleaseJSON(data)
+        // 2. Fallback A: Rate-limit-free GitHub web redirect (/releases/latest -> /releases/tag/<tag>) + SHA256SUMS.txt
+        do {
+            if let webRelease = try await fetchReleaseViaWebRedirect(proxy: proxy, currentVersion: currentVersion) {
+                return buildCheckResult(currentVersion: currentVersion, release: webRelease)
+            }
+        } catch {
+            lastError = error
+        }
+
+        // 3. Fallback B: GitHub REST API (legacy backup)
+        if let apiURL = URL(string: latestReleaseAPI) {
+            var request = URLRequest(url: apiURL)
+            request.httpMethod = "GET"
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("HakimiAccountManager/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+            let (data, httpResp) = try await fetchDataWithFallback(request, proxy: proxy, timeout: 15)
+            guard (200...299).contains(httpResp.statusCode) else {
+                if httpResp.statusCode == 403 || httpResp.statusCode == 429 {
+                    throw AppUpdateError.networkFailed("GitHub API 限流 (HTTP \(httpResp.statusCode))，且备用通道暂不可用，请稍后重试")
+                }
+                throw AppUpdateError.networkFailed("GitHub API 返回 HTTP \(httpResp.statusCode)")
+            }
+
+            let release = try parseGitHubReleaseJSON(data)
+            return buildCheckResult(currentVersion: currentVersion, release: release)
+        }
+
+        throw lastError ?? AppUpdateError.networkFailed("无法获取最新版本信息")
+    }
+
+    private static func buildCheckResult(currentVersion: String, release: AppReleaseInfo) -> UpdateCheckResult {
         if compareVersions(currentVersion, release.version) == .orderedAscending {
             return .updateAvailable(currentVersion: currentVersion, release: release)
         }
         return .upToDate(currentVersion: currentVersion, latestVersion: release.version)
+    }
+
+    private static func fetchReleaseViaWebRedirect(
+        proxy: ResolvedProxy,
+        currentVersion: String
+    ) async throws -> AppReleaseInfo? {
+        guard let webURL = URL(string: latestReleaseWebURL) else { return nil }
+        var headReq = URLRequest(url: webURL)
+        headReq.httpMethod = "HEAD"
+        headReq.cachePolicy = .reloadIgnoringLocalCacheData
+        headReq.setValue("HakimiAccountManager/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        let (_, webResp) = try await fetchDataWithFallback(headReq, proxy: proxy, timeout: 15)
+        guard let finalURL = webResp.url,
+              let tagName = parseTagFromReleaseURL(finalURL) else {
+            return nil
+        }
+
+        let shaURLString = "https://github.com/\(githubRepoSlug)/releases/download/\(tagName)/SHA256SUMS.txt"
+        var zipName = "HakimiAccountManager-\(tagName)-macos-arm64.zip"
+        if let shaURL = URL(string: shaURLString) {
+            var shaReq = URLRequest(url: shaURL)
+            shaReq.httpMethod = "GET"
+            shaReq.setValue("HakimiAccountManager/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            if let (shaData, shaResp) = try? await fetchDataWithFallback(shaReq, proxy: proxy, timeout: 15),
+               (200...299).contains(shaResp.statusCode),
+               let shaText = String(data: shaData, encoding: .utf8),
+               let matched = parseMacOSZipFileName(fromSHA256Sums: shaText) {
+                zipName = matched
+            }
+        }
+
+        let zipDownloadURL = "https://github.com/\(githubRepoSlug)/releases/download/\(tagName)/\(zipName)"
+        var sizeBytes: Int64 = 0
+        if let dlURL = URL(string: zipDownloadURL) {
+            var sizeReq = URLRequest(url: dlURL)
+            sizeReq.httpMethod = "HEAD"
+            sizeReq.setValue("HakimiAccountManager/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            if let (_, sizeResp) = try? await fetchDataWithFallback(sizeReq, proxy: proxy, timeout: 10),
+               sizeResp.expectedContentLength > 0 {
+                sizeBytes = sizeResp.expectedContentLength
+            }
+        }
+
+        return AppReleaseInfo(
+            tagName: tagName,
+            version: normalizeVersion(tagName),
+            title: "\(tagName) — 哈基米账号管理助手",
+            notes: "已通过免限流直连通道检测到最新版本 \(tagName)，支持应用内一键校验更新。完整更新日志可点击「GitHub 查看」。",
+            publishedAt: nil,
+            htmlURL: "https://github.com/\(githubRepoSlug)/releases/tag/\(tagName)",
+            zipDownloadURL: zipDownloadURL,
+            zipFileName: zipName,
+            zipSizeBytes: sizeBytes,
+            sha256URL: shaURLString
+        )
+    }
+
+    public static func parseTagFromReleaseURL(_ url: URL) -> String? {
+        let comps = url.pathComponents
+        if let tagIdx = comps.firstIndex(of: "tag"), tagIdx + 1 < comps.count {
+            let tag = comps[tagIdx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tag.isEmpty && tag != "latest" {
+                return tag
+            }
+        }
+        return nil
+    }
+
+    public static func parseMacOSZipFileName(fromSHA256Sums text: String) -> String? {
+        var candidates: [String] = []
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 2 else { continue }
+            let file = String(parts.dropFirst().joined(separator: " "))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "* "))
+            if file.lowercased().hasSuffix(".zip") {
+                candidates.append(file)
+            }
+        }
+        return candidates.first(where: {
+            let l = $0.lowercased()
+            return l.contains("macos") || l.contains("arm64")
+        }) ?? candidates.first(where: { !$0.lowercased().contains("windows") })
     }
 
     public static func parseGitHubReleaseJSON(_ data: Data) throws -> AppReleaseInfo {

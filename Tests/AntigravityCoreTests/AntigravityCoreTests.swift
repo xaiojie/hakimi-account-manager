@@ -673,6 +673,21 @@ final class AntigravityCoreTests: XCTestCase {
         XCTAssertEqual(release.version, "1.1.0")
         XCTAssertEqual(release.zipFileName, "HakimiAccountManager-v1.1.0-macos-arm64.zip")
         XCTAssertEqual(release.sha256URL, "https://example.com/SHA256SUMS.txt")
+
+        // Rate-limit-free web redirect & SHA256SUMS asset extraction
+        let tagURL = URL(string: "https://github.com/xaiojie/hakimi-account-manager/releases/tag/v1.4.1")!
+        XCTAssertEqual(AppUpdateService.parseTagFromReleaseURL(tagURL), "v1.4.1")
+        XCTAssertNil(AppUpdateService.parseTagFromReleaseURL(URL(string: "https://github.com/xaiojie/hakimi-account-manager/releases/latest")!))
+
+        let unifiedSums = """
+        aaaa1111  HakimiAccountManager-v1.4.1-windows-x64-portable.zip
+        bbbb2222  HakimiAccountManager-v1.4.1-macos-arm64.zip
+        cccc3333  HakimiAccountManager-v1.4.1-windows-x64-setup.exe
+        """
+        XCTAssertEqual(
+            AppUpdateService.parseMacOSZipFileName(fromSHA256Sums: unifiedSums),
+            "HakimiAccountManager-v1.4.1-macos-arm64.zip"
+        )
     }
 
     func testQuotaAdvisorRecommendsHealthiestFullAccount() {

@@ -830,5 +830,25 @@ proxy-groups:
         assert!(cmd.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'"));
         assert!(cmd.contains("https_proxy='http://127.0.0.1:48889'"));
         let _ = std::fs::remove_dir_all(launcher::isolated_cli_profile_dir(&acc.id));
+
+        // Rate-limit-free updater redirect & SHA256SUMS parsing
+        assert_eq!(
+            updater::parse_tag_from_release_url(
+                "https://github.com/xaiojie/hakimi-account-manager/releases/tag/v1.4.1"
+            )
+            .as_deref(),
+            Some("v1.4.1")
+        );
+        assert_eq!(
+            updater::parse_tag_from_release_url(
+                "https://github.com/xaiojie/hakimi-account-manager/releases/latest"
+            ),
+            None
+        );
+        let sums = "aaaa  HakimiAccountManager-v1.4.1-macos-arm64.zip\nbbbb  HakimiAccountManager-v1.4.1-windows-x64-setup.exe\n";
+        assert_eq!(
+            updater::pick_windows_installer_from_sha256sums(sums).as_deref(),
+            Some("HakimiAccountManager-v1.4.1-windows-x64-setup.exe")
+        );
     }
 }

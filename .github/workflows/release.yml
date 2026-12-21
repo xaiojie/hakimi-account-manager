@@ -203,11 +203,46 @@ jobs:
           name: windows-assets
           path: release-dist
 
-      - name: Generate unified SHA256SUMS.txt
+      - name: Generate unified SHA256SUMS.txt and rate-limit-free release-manifest.json
+        env:
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build-macos.outputs.tag }}
         run: |
           cd release-dist
           sha256sum HakimiAccountManager-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          python3 - <<'PY'
+          import datetime, json, os, glob
+
+          repo = os.environ["GH_REPO"]
+          tag = os.environ["TAG"]
+          notes = ""
+          if os.path.exists("release-notes.md"):
+              with open("release-notes.md", "r", encoding="utf-8") as f:
+                  notes = f.read().strip()
+
+          base_dl = f"https://github.com/{repo}/releases/download/{tag}"
+          assets = []
+          for fname in sorted(glob.glob("HakimiAccountManager-*") + ["SHA256SUMS.txt"]):
+              if os.path.isfile(fname):
+                  assets.append({
+                      "name": fname,
+                      "size": os.path.getsize(fname),
+                      "browser_download_url": f"{base_dl}/{fname}",
+                  })
+
+          manifest = {
+              "tag_name": tag,
+              "name": f"{tag} — 哈基米账号管理助手 (macOS & Windows)",
+              "body": notes,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "assets": assets,
+          }
+          with open("release-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+          cat release-manifest.json
 
       - name: Publish GitHub Release
         env:
@@ -216,7 +251,7 @@ jobs:
           TAG: ${{ needs.build-macos.outputs.tag }}
         run: |
           cd release-dist
-          FILES=(HakimiAccountManager-* SHA256SUMS.txt)
+          FILES=(HakimiAccountManager-* SHA256SUMS.txt release-manifest.json)
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$TAG" --repo "$GH_REPO" --notes-file release-notes.md
             gh release upload "$TAG" --repo "$GH_REPO" "${FILES[@]}" --clobber
